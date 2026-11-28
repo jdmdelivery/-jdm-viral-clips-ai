@@ -6,7 +6,7 @@ from procesos import SIN_VENTANA
 import viral, vision, dedup
 from buffer import BufferCircular
 from recorder import segmentar_archivo
-from clipper import exportar_clip, miniatura, contexto
+from clipper import exportar_clip, miniatura, contexto, duracion_clip
 from titles import generar as generar_titulos
 from transcribe import transcribir
 
@@ -77,6 +77,9 @@ def analizar_video(fuente, outdir, modo="general", pre_s=30, post_s=25,
         if salida.exists():
             salida = salida.with_name(f"clip-evento-{ev['_segmento']}-{int(time.time())}.mp4")
         exportar_clip(fuente, ini, fin, salida, "9:16")
+        # Duración reportada = la REAL sondada del archivo (v1.3.23),
+        # no la ventana pedida: ver radar.py y clipper.exportar_clip.
+        real_s = duracion_clip(salida)
         thumb = miniatura(salida, 1, salida.with_suffix(".jpg"))
         texto_tr = None
         if con_transcripcion:
@@ -85,7 +88,8 @@ def analizar_video(fuente, outdir, modo="general", pre_s=30, post_s=25,
             ev["transcripcion_nota"] = tr["nota"]
         tit = generar_titulos(ev["type"], modo, ev["score"], texto_tr)
         clips.append({"file_path": str(salida), "thumb_path": thumb, "format": "9:16",
-                      "duration_s": round(fin - ini, 2), "score": ev["score"],
+                      "duration_s": round(real_s, 2) if real_s > 0 else round(fin - ini, 2),
+                      "score": ev["score"],
                       "title": tit["titulos"][0], "titles": tit, "subtitles": False,
                       "_desde_evento_s": ev["start_s"], "_generado_en_s": round(time.time() - t_ev, 2),
                       "clip_inicio_s": ini, "clip_fin_s": fin})

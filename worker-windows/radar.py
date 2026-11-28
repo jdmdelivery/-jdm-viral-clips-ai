@@ -26,7 +26,7 @@ import subprocess, threading, time
 from pathlib import Path
 from procesos import SIN_VENTANA
 import viral, vision
-from clipper import contexto, exportar_clip, miniatura, clip_tiene_video
+from clipper import contexto, exportar_clip, miniatura, clip_tiene_video, duracion_clip
 from titles import generar as generar_titulos
 from dedup import _solape_ratio
 
@@ -156,6 +156,10 @@ class RadarSesion:
             exportar_clip(str(unido), max(0.0, ini - base), fin - base, salida, "9:16")
             if not clip_tiene_video(salida):
                 raise RuntimeError("El clip del radar quedó sin video.")
+            # Duración reportada = la REAL sondada del archivo (v1.3.23):
+            # la pedida (fin - ini) llegó a mentir al panel («60 s» en
+            # clips de 20/40 s) cuando la fuente real era más corta.
+            real_s = duracion_clip(salida)
             thumb = miniatura(salida, 1, salida.with_suffix(".jpg"))
             try: unido.unlink(missing_ok=True); lista.unlink(missing_ok=True)
             except Exception: pass
@@ -163,7 +167,8 @@ class RadarSesion:
             try: self.recorder.buffer.proteger({e["indice"] for e in entradas})
             except Exception: pass
             return {"file_path": str(salida), "thumb_path": thumb, "format": "9:16",
-                    "duration_s": round(fin - ini, 2), "score": ventana["score"]}
+                    "duration_s": round(real_s, 2) if real_s > 0 else round(fin - ini, 2),
+                    "score": ventana["score"]}
         finally:
             self._liberar_en_uso({e["indice"] for e in entradas})
 

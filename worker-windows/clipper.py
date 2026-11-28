@@ -46,8 +46,24 @@ def _ventana_crop(src_w, src_h, out_w, out_h, centro=None, zoom=1.0):
     return cw, ch, x, y
 
 
+def duracion_clip(path):
+    """Duración REAL de un archivo según ffprobe (format=duration).
+    0.0 si no se pudo medir: quien la usa decide el respaldo, pero
+    nadie debe reportar como duración la que se PIDIO sin medir la
+    que SALIÓ (v1.3.23: el panel enseñó «60 s» en clips de 20/40 s)."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                            "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, timeout=60, creationflags=SIN_VENTANA)
+        return float((r.stdout or "").strip())
+    except Exception:
+        return 0.0
+
+
 def _datos_fuente(fuente):
-    """(ancho, alto, hay_audio) de la fuente según ffprobe."""
+    """(ancho, alto, hay_audio, duracion_s) de la fuente según ffprobe.
+    La duración es la REAL del archivo (v1.3.23): las ventanas se
+    validan contra ella, no contra lo que un manifest diga."""
     r = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
                         "stream=codec_type,width,height", "-of", "csv=p=0", str(fuente)],
                        capture_output=True, text=True, timeout=60, creationflags=SIN_VENTANA)
@@ -61,44 +77,135 @@ def _datos_fuente(fuente):
                 ancho, alto = int(nums[0]), int(nums[1])
         if "audio" in partes:
             audio = True
-    return ancho, alto, audio
+    return ancho, alto, audio, duracion_clip(fuente)
+
+
+def _centro_por_caras(vision, fuente, inicio_s, dur, src_w):
+    """Centro (x, y) de la persona según las caras de la ventana.
+
+    v1.3.23: se muestrea la ventana entera (un instante cada ~6 s,
+    entre 3 y 10 muestras repartidas), no solo tres puntos como la
+    1.3.22 — una cara que solo se ve un tramo ya no se pierde. Las
+    caras se agrupan por cercanía horizontal (la misma persona a lo
+    largo del clip) y gana el grupo más frecuente; a igualdad, el de
+    mayor área total. Del grupo ganador se toma su cara más grande.
+    Sin caras en ningún instante: None."""
+    n = min(10, max(3, int(round(dur / 6.0))))
+    cajas = []
+    for i in range(n):
+        ub = vision.ubicar_rostro(fuente, segundo=float(inicio_s) + dur * (i + 0.5) / n)
+        if ub.get("disponible") and ub.get("rostro"):
+            cajas.append(ub["rostro"])
+    if not cajas:
+        return None
+    if len(cajas) == 1:
+        x, y, rw, rh = cajas[0]
+        return (x + rw / 2, y + rh / 2)
+    tol = max(24.0, src_w * 0.15)
+    grupos = []
+    for caja in sorted(cajas, key=lambda c: c[0] + c[2] / 2):
+        cx = caja[0] + caja[2] / 2
+        if grupos:
+            g = grupos[-1]
+            media = sum(b[0] + b[2] / 2 for b in g) / len(g)
+            if abs(cx - media) <= tol:
+                g.append(caja)
+                continue
+        grupos.append([caja])
+    ganador = max(grupos, key=lambda g: (len(g), sum(b[2] * b[3] for b in g)))
+    x, y, rw, rh = max(ganador, key=lambda b: b[2] * b[3])
+    return (x + rw / 2, y + rh / 2)
+
+
+def _centro_por_movimiento(vision, fuente, inicio_s, fin_s, src_h):
+    """Centro (x, y) según el movimiento de la ventana (respaldo sin
+    caras de la v1.3.23): vision.centroide_movimiento da el centro de
+    masas horizontal de lo que se mueve — la persona acostada hablando
+    ES la acción aunque no enseñe la cara; el sofá vacío no se mueve.
+    La y queda en el centro del cuadro (la señal es solo horizontal).
+    Sin señal de movimiento: None."""
+    mov = vision.centroide_movimiento(fuente, float(inicio_s), float(fin_s))
+    if mov.get("disponible") and mov.get("centro_x") is not None:
+        return (mov["centro_x"], src_h / 2)
+    return None
 
 
 def _filtro_encuadre(fuente, inicio_s, fin_s, formato):
-    """Filtro de encuadre ENFOCADO EN LA GENTE (v1.3.22, único cambio
-    que Jose pidió sobre la 1.3.19: «solo trata de enfocar la gente
-    mejor»). Se busca una cara en tres instantes de la ventana y, si
-    aparece, la ventana vertical se centra en ella en vez del centro
-    del cuadro (que cortaba a la gente de los lados). Sin cara o ante
-    cualquier fallo: None y el llamador usa el filtro clásico."""
+    """Filtro de encuadre ENFOCADO EN LA GENTE (v1.3.22, reforzado en
+    la v1.3.23 por orden de Jose: «encuadre profesional centrado en el
+    personaje siempre»). Orden de decisión:
+      1. CARAS muestreadas en toda la ventana (_centro_por_caras).
+      2. MOVIMIENTO de la ventana (_centro_por_movimiento): cubre al
+         personaje sin cara detectable (acostado, de espaldas, lejos).
+      3. None: el llamador usa el recorte centrado clásico de la 1.3.19.
+    Ante cualquier fallo: None. Una sola pasada de FFmpeg como la
+    1.3.19; la duración y el audio del clip no se tocan."""
     try:
         import vision
         w, h = FORMATOS[formato]
-        src_w, src_h, _audio = _datos_fuente(fuente)
+        src_w, src_h, _audio, _dur = _datos_fuente(fuente)
         if not src_w or not src_h:
             return None
         dur = float(fin_s) - float(inicio_s)
-        mejor = None
-        for frac in (0.35, 0.5, 0.65):
-            ub = vision.ubicar_rostro(fuente, segundo=float(inicio_s) + dur * frac)
-            if ub.get("disponible") and ub.get("rostro"):
-                x, y, rw, rh = ub["rostro"]
-                if mejor is None or rw * rh > mejor[2] * mejor[3]:
-                    mejor = (x, y, rw, rh)
-        if mejor is None:
+        if dur <= 0:
             return None
-        x, y, rw, rh = mejor
-        cw, ch, cx, cy = _ventana_crop(src_w, src_h, w, h,
-                                       (x + rw / 2, y + rh / 2), 1.0)
+        centro = _centro_por_caras(vision, fuente, inicio_s, dur, src_w)
+        if centro is None:
+            centro = _centro_por_movimiento(vision, fuente, inicio_s, fin_s, src_h)
+        if centro is None:
+            return None
+        cw, ch, cx, cy = _ventana_crop(src_w, src_h, w, h, centro, 1.0)
         return f"[0:v]crop={cw}:{ch}:{cx}:{cy},scale={w}:{h},setsar=1[v]"
     except Exception:
         return None
 
 
-def exportar_clip(fuente, inicio_s, fin_s, salida, formato="9:16", subtitulos=False, srt=None):
+def exportar_clip(fuente, inicio_s, fin_s, salida, formato="9:16", subtitulos=False, srt=None,
+                  minimo_s=MIN_CLIP_S):
+    """Exporta el clip [inicio_s, fin_s] de la fuente a «salida».
+
+    GARANTÍA DE DURACIÓN (v1.3.23; regla de Jose: cortes de un minuto
+    en adelante). El panel llegó a enseñar «60 s» en clips reales de
+    20/40 s porque la ventana se calculaba contra duraciones de un
+    manifest y nadie medía el archivo que salía. Ahora:
+      - Se sonda la duración REAL de la fuente. Si la ventana se sale
+        del final, se DESPLAZA hacia atrás conservando el largo pedido
+        (fin = fin real de la fuente).
+      - Si ni desplazando cabe el mínimo (la fuente misma dura menos
+        que minimo_s), se levanta ValueError EXPLÍCITO: el llamador
+        (radar/analyzer) elige otro momento en vez de entregar en
+        silencio un clip corto.
+      - Tras exportar se sonda el archivo producido: si dura menos
+        que minimo_s − 0,5 s, se BORRA y se levanta RuntimeError.
+    minimo_s=0 desactiva la garantía (solo lo usan las pruebas del
+    encuadre, con fuentes sintéticas cortas a propósito).
+
+    AUDIO (auditoría v1.3.23): el corte usa «-ss»/«-to» como opciones
+    de ENTRADA con recodificación completa de ambas pistas (libx264 +
+    AAC; no hay copia de flujo en ningún paso): FFmpeg busca el
+    keyframe anterior y decodifica/descarta hasta el instante exacto,
+    así que audio y video se cortan sobre la MISMA línea de tiempo de
+    la fuente y la exportación no introduce desfase."""
     if fin_s <= inicio_s: raise ValueError("fin debe ser mayor que inicio")
     # subtitulos/srt se ignoran a propósito: no quemar SRT/ASS/VTT.
     _ = (subtitulos, srt)
+    inicio_s, fin_s = float(inicio_s), float(fin_s)
+    if inicio_s < 0.0:
+        inicio_s = 0.0
+    if minimo_s and minimo_s > 0:
+        _w, _h, _a, dur_fuente = _datos_fuente(fuente)
+        if dur_fuente > 0:
+            if fin_s > dur_fuente:
+                largo = fin_s - inicio_s
+                fin_s = dur_fuente
+                inicio_s = max(0.0, fin_s - largo)
+        if fin_s - inicio_s < minimo_s - 0.5:
+            detalle = (f"fuente de {dur_fuente:.1f} s" if dur_fuente > 0
+                       else "fuente sin duración medible")
+            raise ValueError(
+                f"Clip imposible sin romper la regla de {minimo_s:.0f} s: ventana útil "
+                f"{fin_s - inicio_s:.1f} s ({detalle}). "
+                "No se entrega un clip corto en silencio; elige otro momento.")
     w, h = FORMATOS[formato]
     fc = _filtro_encuadre(fuente, inicio_s, fin_s, formato) or \
         f"[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}[v]"
@@ -110,6 +217,14 @@ def exportar_clip(fuente, inicio_s, fin_s, salida, formato="9:16", subtitulos=Fa
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600, creationflags=SIN_VENTANA)
     if r.returncode != 0 or not Path(salida).exists():
         raise RuntimeError(f"FFmpeg exportando clip falló: {r.stderr[-600:]}")
+    if minimo_s and minimo_s > 0:
+        real = duracion_clip(salida)
+        if real < minimo_s - 0.5:
+            try: Path(salida).unlink(missing_ok=True)
+            except OSError: pass
+            raise RuntimeError(
+                f"El clip exportado dura {real:.1f} s (< {minimo_s - 0.5:.1f} s): "
+                "se descarta en vez de reportarlo como válido.")
     return str(salida)
 
 def miniatura(fuente, segundo, salida):

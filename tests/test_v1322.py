@@ -74,7 +74,10 @@ def test_el_clip_encuadra_a_la_persona_aunque_este_a_un_lado(tmp_path):
     if not ub0["disponible"] or not ub0["rostro"]:
         pytest.skip(f"Detección no disponible aquí: {ub0['nota']}")
     salida = tmp_path / "clip.mp4"
-    exportar_clip(str(fuente), 1, 7, str(salida), "9:16")
+    # minimo_s=0: esta prueba es del ENCUADRE, con una fuente sintética
+    # de 8 s a propósito; la garantía de 60 s (v1.3.23) se prueba en
+    # test_v1323.py con fuentes de verdad largas.
+    exportar_clip(str(fuente), 1, 7, str(salida), "9:16", minimo_s=0)
     # Sin gancho ni añadidos: la duración es la de la ventana.
     assert abs(_duracion(salida) - 6.0) < 0.7
     assert _dims(salida) == (1080, 1920)
@@ -93,15 +96,16 @@ def test_sin_caras_el_clip_sale_clasico(tmp_path):
          str(fuente)],
         check=True, capture_output=True, timeout=300)
     salida = tmp_path / "clip2.mp4"
-    exportar_clip(str(fuente), 5, 20, str(salida), "9:16")
+    # minimo_s=0: prueba del encuadre clásico con fuente corta (ver arriba).
+    exportar_clip(str(fuente), 5, 20, str(salida), "9:16", minimo_s=0)
     assert abs(_duracion(salida) - 15.0) < 0.7
     assert _dims(salida) == (1080, 1920)
 
 
 def test_version_1_3_22_y_manifiesto():
-    assert worker_mod.VERSION == "1.3.22"
+    assert worker_mod.VERSION == "1.3.23"
     manifiesto = json.loads((ROOT / "worker-windows" / "manifest.json")
                             .read_text(encoding="utf-8"))
-    assert manifiesto["version"] == "1.3.22"
+    assert manifiesto["version"] == "1.3.23"
     for nombre in ("clipper.py", "vision.py", "worker.py"):
         assert nombre in manifiesto["files"]

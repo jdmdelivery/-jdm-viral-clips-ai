@@ -99,11 +99,15 @@ def test_archivo_local_genera_mp4_reproducible(tmp_path, monkeypatch):
     enc = ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"]
     quieto = tmp_path / "q.mp4"
     fuerte = tmp_path / "f.mp4"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:size=640x360:duration=8",
-                    "-f", "lavfi", "-i", "sine=frequency=220:duration=8", "-af", "volume=0.02",
+    # Mitades de 35 s (70 s en total): desde la v1.3.23 todo clip dura
+    # >= 60 s por regla de Jose, así que la fuente del extremo a extremo
+    # debe poder dar un clip completo; con 16 s la exportación falla
+    # explícitamente (garantía probada en test_v1323.py).
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:size=640x360:duration=35",
+                    "-f", "lavfi", "-i", "sine=frequency=220:duration=35", "-af", "volume=0.02",
                     "-shortest", *enc, str(quieto)], check=True, timeout=120)
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=white:size=640x360:duration=8",
-                    "-f", "lavfi", "-i", "sine=frequency=880:duration=8", "-af", "volume=2",
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=white:size=640x360:duration=35",
+                    "-f", "lavfi", "-i", "sine=frequency=880:duration=35", "-af", "volume=2",
                     "-shortest", *enc, str(fuerte)], check=True, timeout=120)
     lista = tmp_path / "lista.txt"
     lista.write_text(f"file '{quieto.name}'\nfile '{fuerte.name}'\n", encoding="utf-8")

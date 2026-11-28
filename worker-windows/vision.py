@@ -202,6 +202,78 @@ def conteo_movimiento(path, fps=2, ancho=64, alto=36):
     except Exception as e:
         return {"disponible": False, "movimiento": None, "nota": f"conteo_movimiento falló: {e}"}
 
+# Umbral de energía para centroide_movimiento: diferencia media absoluta
+# por píxel y par de frames (misma escala 0-255 que conteo_movimiento).
+# Por debajo de esto, lo que se ve es ruido de compresión de una escena
+# quieta y el «centro» calculado sería el centro del ruido, no el de la
+# acción: se declara «sin señal» y el llamador cae al encuadre clásico.
+UMBRAL_CENTROIDE = 1.0
+
+def centroide_movimiento(path, inicio_s=0.0, fin_s=None, fps=2, ancho=96, alto=54):
+    """Centroide horizontal del movimiento en la ventana [inicio_s, fin_s]
+    SIN opencv (v1.3.23): decodifica la ventana a gris 96x54 con FFmpeg
+    (la misma técnica de conteo_movimiento), acumula la diferencia
+    absoluta entre frames consecutivos POR COLUMNA y devuelve el centro
+    de masas de esa energía en píxeles del frame ORIGINAL.
+
+    Es el respaldo del encuadre cuando no se detecta ninguna cara: la
+    persona acostada en el sofá no enseña la cara, pero ES la acción
+    (habla, gesticula, se mueve); el sofá vacío no se mueve. Devuelve
+    {disponible, centro_x, energia, ancho, alto, nota}: centro_x es
+    None si la energía total es ruido (sin señal) o si no se pudo
+    decodificar la ventana."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=width,height", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, timeout=60, creationflags=SIN_VENTANA)
+        partes = [p.strip() for p in (r.stdout or "").strip().split(",")]
+        if len(partes) < 2 or not partes[0].isdigit() or not partes[1].isdigit():
+            return {"disponible": False, "centro_x": None, "energia": None,
+                    "ancho": 0, "alto": 0, "nota": "Sin dimensiones de la fuente (ffprobe)."}
+        orig_w, orig_h = int(partes[0]), int(partes[1])
+        cmd = ["ffmpeg", "-v", "error", "-ss", str(float(inicio_s))]
+        if fin_s is not None:
+            cmd += ["-to", str(float(fin_s))]
+        cmd += ["-i", str(path), "-vf", f"fps={fps},scale={ancho}:{alto},format=gray",
+                "-f", "rawvideo", "-"]
+        r = subprocess.run(cmd, capture_output=True, timeout=600, creationflags=SIN_VENTANA)
+        datos = r.stdout
+        tam = ancho * alto
+        n_frames = len(datos) // tam
+        if r.returncode != 0 or n_frames < 2:
+            return {"disponible": False, "centro_x": None, "energia": None,
+                    "ancho": orig_w, "alto": orig_h,
+                    "nota": "No se pudieron decodificar al menos 2 frames de la ventana."}
+        columnas = [0.0] * ancho
+        total = 0.0
+        for f in range(1, n_frames):
+            a = datos[(f - 1) * tam: f * tam]
+            b = datos[f * tam: (f + 1) * tam]
+            for fila in range(alto):
+                off = fila * ancho
+                for x in range(ancho):
+                    d = abs(a[off + x] - b[off + x])
+                    if d:
+                        columnas[x] += d
+                        total += d
+        pares = n_frames - 1
+        energia = total / (pares * tam)
+        if energia < UMBRAL_CENTROIDE:
+            return {"disponible": True, "centro_x": None, "energia": round(energia, 3),
+                    "ancho": orig_w, "alto": orig_h,
+                    "nota": f"Energía de movimiento {energia:.2f} < {UMBRAL_CENTROIDE}: "
+                            "escena quieta, sin señal para centrar."}
+        masa = sum(columnas)
+        centro_grid = sum(x * e for x, e in enumerate(columnas)) / masa
+        centro_x = (centro_grid + 0.5) / ancho * orig_w
+        return {"disponible": True, "centro_x": round(centro_x, 1),
+                "energia": round(energia, 3), "ancho": orig_w, "alto": orig_h,
+                "nota": f"Centroide de movimiento en x={centro_x:.0f} de {orig_w} "
+                        f"(energía media {energia:.2f}, {n_frames} frames a {fps} fps, sin opencv)."}
+    except Exception as e:
+        return {"disponible": False, "centro_x": None, "energia": None,
+                "ancho": 0, "alto": 0, "nota": f"centroide_movimiento falló: {e}"}
+
 # Umbral de «par activo» para movimiento_detalle: diferencia media entre
 # frames consecutivos (escala 0-255, gris 64x36 a 2 fps) a partir de la
 # cual el instante se considera con movimiento real y no ruido de

@@ -5,7 +5,7 @@ Uso: python worker.py --config worker-config.json   (ver README.md)"""
 import argparse, json, os, subprocess, sys, threading, time
 from pathlib import Path
 
-VERSION = "1.3.22"
+VERSION = "1.3.23"
 sys.path.insert(0, str(Path(__file__).parent))
 from procesos import SIN_VENTANA
 import instancia
@@ -150,7 +150,7 @@ def procesar(job, cfg, api=None):
         # event_id/project_id/session_id, start_s/end_s, mode y file_path
         # (ruta del proyecto en ESTE trabajador). Sin file_path pero con
         # sesión, la fuente es la grabación completa de esa sesión.
-        from clipper import exportar_clip, miniatura, ventana_solicitada, clip_tiene_video
+        from clipper import exportar_clip, miniatura, ventana_solicitada, clip_tiene_video, duracion_clip
         from analyzer import duracion
         from titles import generar as generar_titulos
         if not p.get("file_path") and p.get("session_id"):
@@ -170,11 +170,15 @@ def procesar(job, cfg, api=None):
         exportar_clip(fuente, ini, fin, salida, "9:16")
         if not clip_tiene_video(salida):
             raise RuntimeError("El clip no contiene video. No se marca el trabajo como completado.")
+        # Duración reportada = la REAL sondada del archivo (v1.3.23),
+        # no la ventana pedida: ver clipper.exportar_clip.
+        real_s = duracion_clip(salida)
         thumb = miniatura(salida, 1, salida.with_suffix(".jpg"))
         score = int(p.get("score", 0))
         tit = generar_titulos(p.get("type", "general"), p.get("mode", "general"), score)
         return {"clips": [{"file_path": str(salida), "thumb_path": thumb, "format": "9:16",
-                            "duration_s": round(fin - ini, 2), "score": score,
+                            "duration_s": round(real_s, 2) if real_s > 0 else round(fin - ini, 2),
+                            "score": score,
                             "title": tit["titulos"][0], "titles": tit, "subtitles": False,
                             "event_id": p.get("event_id"), "project_id": p.get("project_id"),
                             "session_id": p.get("session_id")}]}
