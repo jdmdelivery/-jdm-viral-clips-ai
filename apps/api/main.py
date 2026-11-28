@@ -924,6 +924,29 @@ def stop_session(sid: int, user=Depends(current_user), s=Depends(db)):
     row.status = "deteniendo"; s.commit()
     job = Job(type="detener_grabacion", payload=json.dumps({"session_id": sid})); s.add(job); s.commit()
     return {"ok": True, "status": row.status, "job_id": job.id}
+@app.post("/sessions/limpiar-creadas")
+def limpiar_sesiones_creadas(user=Depends(current_user), s=Depends(db)):
+    """«Limpiar sesiones creadas» del panel (pedido de Jose, 2026-11-28):
+    borra SOLO las sesiones en estado «creada» que no tienen ningún clip
+    (ni directo ni heredado por un momento de la sesión). Nunca toca la
+    sesión activa ni sesiones en otro estado (grabando, iniciando,
+    deteniendo, detenida…), ni sesiones con clips, ni sesiones de otra
+    cuenta. De cada sesión borrada caen también sus filas hijas (fuentes,
+    segmentos y momentos sin clip), para no dejar huérfanos."""
+    es_admin = getattr(user, "role", "") == "admin"
+    eliminadas = []
+    for row in s.query(LiveSession).filter_by(status="creada").order_by(LiveSession.id).all():
+        if row.user_id and not es_admin and row.user_id != user.id: continue
+        if s.query(Clip).filter_by(session_id=row.id).first(): continue
+        eventos = s.query(Event).filter_by(session_id=row.id).all()
+        if eventos and s.query(Clip).filter(Clip.event_id.in_([e.id for e in eventos])).first(): continue
+        s.query(Source).filter_by(session_id=row.id).delete(synchronize_session=False)
+        s.query(Segment).filter_by(session_id=row.id).delete(synchronize_session=False)
+        for e in eventos: s.delete(e)
+        s.delete(row); eliminadas.append(row.id)
+    s.commit()
+    audit(s, user.email, "limpiar_sesiones_creadas", f"{len(eliminadas)} sesiones: {eliminadas}")
+    return {"ok": True, "eliminadas": len(eliminadas), "ids": eliminadas}
 # Trabajos (cola persistente)
 @app.post("/jobs")
 def create_job(data: JobIn, user=Depends(current_user), s=Depends(db)):
@@ -1600,12 +1623,12 @@ def rechazar_clip(cid: int, user=Depends(current_user), s=Depends(db)):
     audit(s, user.email, "rechazar_clip", f"clip {cid}")
     return {"ok": True, "id": cid, "status": c.status}
 
-@app.delete("/clips/{cid}")
-def eliminar_clip(cid: int, user=Depends(current_user), s=Depends(db)):
-    """Borra un clip y sus archivos. No toca la grabación completa, la sesión ni otros momentos."""
-    c = s.get(Clip, cid)
-    if not c: raise HTTPException(404, "Clip no encontrado")
-    if not _clip_autorizado(s, c, user): raise HTTPException(403, "No puedes eliminar un clip de otra cuenta.")
+def _borrar_archivos_de_clip(c):
+    """Borra TODOS los archivos de un clip (copia en R2, derivado subtitulado
+    en la carpeta de medios y archivos locales) y devuelve los nombres/claves
+    borrados. Es la lógica que ya usaba DELETE /clips/{id}; la comparten el
+    borrado individual y el masivo para no divergir. Nunca toca la grabación
+    completa (protegida en _borrar_archivo_de_clip)."""
     borrados = []
     for uri in (c.archivo_servidor, c.subtitulo_path):
         if not almacen_r2.es_uri(uri):
@@ -1621,7 +1644,7 @@ def eliminar_clip(cid: int, user=Depends(current_user), s=Depends(db)):
     derivados = []
     base = directorio_medios()
     if base is not None:
-        clave = clave_subtitulado(cid)
+        clave = clave_subtitulado(c.id)
         for nombre in (clave, clave + ".part"):
             candidato_medio = (base / nombre).resolve()
             try:
@@ -1639,9 +1662,33 @@ def eliminar_clip(cid: int, user=Depends(current_user), s=Depends(db)):
         if _borrar_archivo_de_clip(p): borrados.append(p.name)
         jpg = p.with_suffix(".jpg")
         if jpg != p and _borrar_archivo_de_clip(jpg): borrados.append(jpg.name)
+    return borrados
+
+@app.delete("/clips/{cid}")
+def eliminar_clip(cid: int, user=Depends(current_user), s=Depends(db)):
+    """Borra un clip y sus archivos. No toca la grabación completa, la sesión ni otros momentos."""
+    c = s.get(Clip, cid)
+    if not c: raise HTTPException(404, "Clip no encontrado")
+    if not _clip_autorizado(s, c, user): raise HTTPException(403, "No puedes eliminar un clip de otra cuenta.")
+    borrados = _borrar_archivos_de_clip(c)
     s.delete(c); s.commit()
     audit(s, user.email, "eliminar_clip", f"clip {cid}: {', '.join(borrados) or 'sin archivo'}")
     return {"ok": True, "id": cid, "archivos": borrados}
+
+@app.delete("/clips")
+def eliminar_todos_los_clips(user=Depends(current_user), s=Depends(db)):
+    """«Eliminar todos los clips» del panel (pedido de Jose, 2026-11-28):
+    borra TODOS los clips visibles para el usuario — registros y archivos —
+    con la misma lógica y protecciones del borrado individual. No toca
+    sesiones, momentos ni grabaciones completas."""
+    clips = [c for c in s.query(Clip).order_by(Clip.id).all() if _clip_autorizado(s, c, user)]
+    n_archivos = 0
+    for c in clips:
+        n_archivos += len(_borrar_archivos_de_clip(c))
+        s.delete(c)
+    s.commit()
+    audit(s, user.email, "eliminar_todos_clips", f"{len(clips)} clips, {n_archivos} archivos")
+    return {"ok": True, "eliminados": len(clips), "archivos": n_archivos}
 
 @app.post("/workers/sessions/{sid}/progreso")
 def progreso_sesion(sid: int, data: ProgresoIn, w=Depends(worker_auth), s=Depends(db)):

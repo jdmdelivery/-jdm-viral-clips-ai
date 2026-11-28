@@ -394,7 +394,8 @@ async function cargarClipsSesion(forzar = false) {
     if (!forzar && firma === firmaClipsSesion) return;
     firmaClipsSesion = firma;
     box.innerHTML = `<div class="fila-clips"><h4>🎬 Clips de esta sesión</h4><span class="nota">${visibles.length} clip(s) — aparecen solos cuando el radar detecta un momento, sin tocar nada.</span>` +
-      `<button class="sec" onclick="generarTodosClips()">GENERAR TODOS LOS CLIPS</button></div>` +
+      `<button class="sec" onclick="generarTodosClips()">GENERAR TODOS LOS CLIPS</button>` +
+      `<button class="sec" onclick="pedirEliminarTodosClips()">🗑 ELIMINAR TODOS LOS CLIPS</button></div>` +
       (visibles.length
         ? `<div class="biblioteca">` + visibles.map(tarjetaClipLive).join("") + `</div>`
         : `<p class="nota">Aún no hay clips de esta sesión. Deja la grabación correr: en cuanto el radar detecte un momento, su clip aparecerá aquí solo.</p>`);
@@ -808,6 +809,47 @@ async function confirmarBorrarClip() {
     await cargarClips();
     cargarClipsSesion();
   } catch (e) { if ($("clips-msg")) $("clips-msg").textContent = e.message; }
+}
+// «Eliminar todos los clips» (pedido de Jose, 2026-11-28): la confirmación
+// muestra el conteo real de clips antes de llamar al borrado masivo.
+async function pedirEliminarTodosClips() {
+  let n = clipsCache.length;
+  try { const cs = await api("GET", "/clips?limit=500"); if (Array.isArray(cs)) n = cs.length; } catch (e) {}
+  if ($("confirmar-todos-texto")) $("confirmar-todos-texto").textContent =
+    "Se van a eliminar " + n + " clip(s) con sus archivos. Esta acción no se puede deshacer.";
+  const caja = $("confirmar-borrar-todos"); if (caja) caja.classList.remove("oculto");
+}
+function cancelarBorrarTodos() {
+  const caja = $("confirmar-borrar-todos"); if (caja) caja.classList.add("oculto");
+}
+async function confirmarBorrarTodos() {
+  try {
+    const d = await api("DELETE", "/clips");
+    cancelarBorrarTodos();
+    clipsCache = [];
+    firmaClipsSesion = "";
+    if ($("clips-msg")) $("clips-msg").textContent = "Se eliminaron " + d.eliminados + " clip(s).";
+    setLiveMsg("Se eliminaron " + d.eliminados + " clip(s).", true);
+    await cargarClips();
+    await cargarClipsSesion(true);
+  } catch (e) { cancelarBorrarTodos(); if ($("clips-msg")) $("clips-msg").textContent = e.message; }
+}
+// «Limpiar sesiones creadas» (pedido de Jose, 2026-11-28): la API solo borra
+// sesiones en estado «creada» sin ningún clip; aquí se confirma y se refresca
+// el selector con el resultado real.
+function pedirLimpiarSesiones() {
+  const caja = $("confirmar-limpiar-sesiones"); if (caja) caja.classList.remove("oculto");
+}
+function cancelarLimpiarSesiones() {
+  const caja = $("confirmar-limpiar-sesiones"); if (caja) caja.classList.add("oculto");
+}
+async function confirmarLimpiarSesiones() {
+  try {
+    const d = await api("POST", "/sessions/limpiar-creadas");
+    cancelarLimpiarSesiones();
+    setLiveMsg("Se limpiaron " + d.eliminadas + " sesión(es) creadas sin clips.", true);
+    await cargarSesiones();
+  } catch (e) { cancelarLimpiarSesiones(); setLiveMsg(e.message); }
 }
 async function cargarClipSelects() {
   await cargarClips();

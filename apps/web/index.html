@@ -48,6 +48,7 @@
           <select id="ss-modo"><option value="general">Modo general</option><option value="gta">Modo GTA</option><option value="alofoke">Modo La Casa de Alofoke</option><option value="epicos">Modo Épicos (discusión, baile, pelea)</option><option value="podcast">Podcast / entrevista</option></select>
           <button onclick="crearSesion()">CREAR SESIÓN</button>
           <select id="ss-lista" onchange="cargarSesion()"></select>
+          <button onclick="pedirLimpiarSesiones()">🧹 Limpiar sesiones creadas</button>
           <input id="src-url" placeholder="Pega el enlace HLS (.m3u8), RTMP o el enlace del en vivo (YouTube, Facebook, Twitch…)">
           <button onclick="validarFuente()">VERIFICAR FUENTE</button>
           <p id="src-msg" class="msg"></p>
@@ -119,6 +120,7 @@
         <select id="bib-sesion" onchange="cargarClips()"><option value="">Todas las sesiones</option></select>
         <input id="bib-fecha" type="date" onchange="cargarClips()">
         <select id="bib-orden" onchange="cargarClips()"><option value="reciente">Más reciente</option><option value="antiguo">Más antiguo</option></select>
+        <button type="button" class="rojo" onclick="pedirEliminarTodosClips()">🗑 Eliminar todos los clips</button>
       </div>
       <p id="clips-msg" class="msg"></p>
       <div id="clips" class="biblioteca"></div>
@@ -308,6 +310,22 @@
     <p id="confirmar-nombre" class="nota"></p>
     <button type="button" class="sec" onclick="cancelarBorrarClip()">CANCELAR</button>
     <button type="button" class="rojo" onclick="confirmarBorrarClip()">ELIMINAR</button>
+  </div>
+</div>
+<div id="confirmar-borrar-todos" class="reproductor oculto">
+  <div class="reproductor-caja confirmar">
+    <p>¿Seguro que deseas eliminar TODOS los clips?</p>
+    <p id="confirmar-todos-texto" class="nota"></p>
+    <button type="button" class="sec" onclick="cancelarBorrarTodos()">CANCELAR</button>
+    <button type="button" class="rojo" onclick="confirmarBorrarTodos()">ELIMINAR TODOS</button>
+  </div>
+</div>
+<div id="confirmar-limpiar-sesiones" class="reproductor oculto">
+  <div class="reproductor-caja confirmar">
+    <p>¿Seguro que deseas limpiar las sesiones creadas?</p>
+    <p class="nota">Se eliminan solo las sesiones en estado «creada» que no tienen ningún clip. La sesión activa y las sesiones con clips no se tocan.</p>
+    <button type="button" class="sec" onclick="cancelarLimpiarSesiones()">CANCELAR</button>
+    <button type="button" class="rojo" onclick="confirmarLimpiarSesiones()">LIMPIAR</button>
   </div>
 </div>
 <script src="/static/app.js?v=editor-capas3"></script>
