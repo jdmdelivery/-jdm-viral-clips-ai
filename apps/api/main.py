@@ -1124,6 +1124,19 @@ def fail_job(jid: int, body: dict, w=Depends(worker_auth), s=Depends(db)):
 # la grabación (sin esperar a detenerla). Dedup de eventos por solape >70%
 # del intervalo menor contra los ya guardados de la sesión — mismo criterio
 # que worker-windows/dedup.py (función espejo _solape_ratio).
+#
+# La dedup aplica SOLO dentro de la misma corrida de grabación: cada vez
+# que la sesión vuelve a grabar, la línea de tiempo del trabajador reinicia
+# en 0, así que un momento de la corrida nueva puede solapar en start_s/
+# end_s con uno de una corrida ANTERIOR de la misma sesión sin ser el mismo
+# momento (bug 2026-11-28: sesiones reutilizadas perdían en silencio todos
+# los clips nuevos). El payload no trae id de corrida; el marcador que ya
+# existe en el servidor es LiveSession.started_at, que el complete de
+# «iniciar_grabacion» re-fija al confirmarse CADA inicio de grabación:
+# solo los eventos/clips creados desde ese instante pertenecen a la corrida
+# en curso y son candidatos a duplicado. Si started_at es None (la sesión
+# nunca confirmó un inicio), se mantiene el criterio histórico: dedup
+# contra todo lo guardado de la sesión.
 def _solape_ratio(a_ini, a_fin, b_ini, b_fin):
     inter = min(a_fin, b_fin) - max(a_ini, b_ini)
     if inter <= 0: return 0.0
@@ -1133,7 +1146,15 @@ def _solape_ratio(a_ini, a_fin, b_ini, b_fin):
 def live_events_ingest(sid: int, data: LiveIngestIn, w=Depends(worker_auth), s=Depends(db)):
     ses = s.get(LiveSession, sid)
     if not ses: raise HTTPException(404, "Sesión no encontrada")
-    existentes = s.query(Event).filter_by(session_id=sid).order_by(Event.id).all()
+    inicio_corrida = ses.started_at
+    def _de_corrida_actual(obj):
+        # Sin marcador de inicio no se puede acotar: todo cuenta como
+        # corrida actual (comportamiento histórico). Un created_at ausente
+        # tampoco permite probar otra corrida: cuenta como actual.
+        if inicio_corrida is None: return True
+        return obj.created_at is None or obj.created_at >= inicio_corrida
+    existentes = [e for e in s.query(Event).filter_by(session_id=sid).order_by(Event.id).all()
+                  if _de_corrida_actual(e)]
     ids_por_indice = {}  # índice del payload -> Event.id (nuevo o el duplicado ya guardado)
     guardados = duplicados = 0
     for i, ev in enumerate(data.events):
@@ -1159,7 +1180,15 @@ def live_events_ingest(sid: int, data: LiveIngestIn, w=Depends(worker_auth), s=D
                     ev_id = ids_por_indice.get(idx); break
         existente = s.query(Clip).filter_by(event_id=ev_id).order_by(Clip.id).first() if ev_id else None
         if not existente and cl.file_path:
-            existente = s.query(Clip).filter_by(session_id=sid, file_path=cl.file_path).first()
+            # El respaldo por ruta también se acota a la corrida actual: el
+            # trabajador nombra los clips del radar clip-radar-<marca>s.mp4
+            # dentro de la carpeta de la sesión, así que una corrida nueva
+            # regenera la MISMA ruta para la misma marca de su línea de
+            # tiempo (y sobrescribe el archivo). Emparejar por ruta contra
+            # un clip de una corrida anterior descartaría el clip nuevo.
+            for cand in s.query(Clip).filter_by(session_id=sid, file_path=cl.file_path).order_by(Clip.id).all():
+                if _de_corrida_actual(cand):
+                    existente = cand; break
         if existente is not None:
             clip_ids.append(existente.id); continue
         # La miniatura se guarda con la ruta que reporta el TRABAJADOR (el
