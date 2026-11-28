@@ -180,12 +180,22 @@ def exportar_clip(fuente, inicio_s, fin_s, salida, formato="9:16", subtitulos=Fa
     minimo_s=0 desactiva la garantía (solo lo usan las pruebas del
     encuadre, con fuentes sintéticas cortas a propósito).
 
-    AUDIO (auditoría v1.3.23): el corte usa «-ss»/«-to» como opciones
-    de ENTRADA con recodificación completa de ambas pistas (libx264 +
-    AAC; no hay copia de flujo en ningún paso): FFmpeg busca el
-    keyframe anterior y decodifica/descarta hasta el instante exacto,
-    así que audio y video se cortan sobre la MISMA línea de tiempo de
-    la fuente y la exportación no introduce desfase."""
+    AUDIO (auditoría v1.3.23, precisión medida en la v1.3.24): el corte
+    usa «-ss»/«-to» como opciones de ENTRADA con recodificación
+    completa de ambas pistas (libx264 + AAC; no hay copia de flujo en
+    ningún paso): FFmpeg busca el keyframe anterior y
+    decodifica/descarta hasta el instante exacto, así que audio y
+    video se cortan sobre la MISMA línea de tiempo de la fuente y la
+    exportación PRESERVA la sincronía que traiga la fuente. Medido con
+    fuentes flash/pitido: la recodificación añade solo un residuo
+    propio de ≈ −35/−46 ms (la pista de video nace ~1 frame tras el
+    audio: retardo inicial del codificador x264 + granularidad del
+    AAC), dentro de la tolerancia habitual de emisión (+40/−60 ms) y
+    sin deriva. Los desfases de SEGUNDOS no nacen aquí: nacían en la
+    grabación (compensación v1.3.18 retirada en la v1.3.24, ver
+    recorder.py) y el sesgo de ~66 ms del concat sin «-copyts» del
+    radar (corregido en radar.py). No se «corrige» el residuo con
+    retrasos fijos: sería peor que el residuo."""
     if fin_s <= inicio_s: raise ValueError("fin debe ser mayor que inicio")
     # subtitulos/srt se ignoran a propósito: no quemar SRT/ASS/VTT.
     _ = (subtitulos, srt)

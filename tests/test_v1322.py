@@ -103,9 +103,9 @@ def test_sin_caras_el_clip_sale_clasico(tmp_path):
 
 
 def test_version_1_3_22_y_manifiesto():
-    assert worker_mod.VERSION == "1.3.23"
+    assert worker_mod.VERSION == "1.3.24"
     manifiesto = json.loads((ROOT / "worker-windows" / "manifest.json")
                             .read_text(encoding="utf-8"))
-    assert manifiesto["version"] == "1.3.23"
+    assert manifiesto["version"] == "1.3.24"
     for nombre in ("clipper.py", "vision.py", "worker.py"):
         assert nombre in manifiesto["files"]

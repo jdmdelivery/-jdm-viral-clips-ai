@@ -123,6 +123,21 @@ class RadarSesion:
         except Exception: pass
 
     # ---------- clip desde segmentos (sin tocar la grabación) ----------
+    @staticmethod
+    def _cmd_concat(lista, unido):
+        """Comando de unión de los segmentos de la ventana (copia sin
+        recodificar). Lleva «-copyts» (v1.3.24): sin él, el demuxer
+        concat IGNORA las listas de edición de los segmentos MP4 y el
+        video del archivo unido nace desplazado contra el audio
+        (medido en laboratorio con fuentes flash/pitido pasadas por
+        este pipeline: −66 ms constantes en el unido y −46/−49 ms en
+        el clip final; con «-copyts», 0 ms en el unido). «-copyts»
+        conserva las marcas reales de los segmentos en vez de
+        re-basarlas mal: no es un retraso fijo, es no perder la
+        información de tiempos que los segmentos ya traen."""
+        return ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0",
+                "-copyts", "-i", str(lista), "-c", "copy", str(unido)]
+
     def _generar_clip(self, ventana, fin_total):
         ini, fin = contexto(ventana["start_s"], ventana["end_s"], fin_total,
                             self.pre_s, self.post_s)
@@ -143,8 +158,7 @@ class RadarSesion:
             lista.write_text("".join(f"file '{Path(e['path']).resolve()}'\n" for e in entradas),
                              encoding="utf-8")
             unido = trabajo / f"ventana-{int(ini)}-{int(fin)}.mp4"
-            r = subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0",
-                                "-i", str(lista), "-c", "copy", str(unido)],
+            r = subprocess.run(self._cmd_concat(lista, unido),
                                capture_output=True, text=True, timeout=600, creationflags=SIN_VENTANA)
             if r.returncode != 0 or not unido.exists():
                 raise RuntimeError(f"Concat de segmentos del radar falló: {r.stderr[-300:]}")

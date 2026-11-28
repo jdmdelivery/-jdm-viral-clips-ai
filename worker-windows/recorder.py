@@ -157,8 +157,14 @@ def _sondear_inicio(url, timeout=15):
     Las dos señales separadas de una plataforma en vivo comparten UNA
     línea de tiempo (la del directo): la diferencia entre sus marcas de
     arranque ES el corrimiento con el que nacen desalineadas. Devuelve
-    None si no se pudo medir (sin red, URL muerta, salida ilegible):
-    ante la duda no se compensa nada.
+    None si no se pudo medir (sin red, URL muerta, salida ilegible).
+
+    NOTA v1.3.24: esta medición ya NO se usa para compensar la
+    grabación (la hacía la v1.3.18 con «-itsoffset» y se retiró: dos
+    sondeos secuenciales sobre una ventana en vivo que se desplaza
+    podían producir una «corrección» falsa de segundos — ver
+    _cmd_grabar). Queda como utilidad de diagnóstico, junto con
+    _desfase_entre, por si hace falta medir un corrimiento a mano.
     """
     cmd = ["ffprobe", "-v", "error"]
     if str(url).startswith("http"):
@@ -182,17 +188,21 @@ MAX_DESFASE_S = 8.0       # por encima, la medición no es de fiar
 
 
 def _desfase_entre(inicio_video, inicio_audio):
-    """Compensación de nacimiento entre las dos señales (v1.3.18).
+    """Corrimiento de nacimiento entre las dos señales (regla pura).
 
     Jose lo describió el 2026-11-27: «primero habla y después a los dos
     segundos se escucha lo que dijo» — la voz ~2 s tarde, FIJO desde el
     primer segundo: las dos señales se pegaban cada una desde su cero
-    sin mirar la línea de tiempo común. Con las marcas de arranque
-    medidas, la señal que va ADELANTADA en contenido (la de MAYOR
-    marca: en su cero ya muestra un momento más nuevo) se retrasa con
-    «-itsoffset» la diferencia, y ambas nacen alineadas. Devuelve
-    (índice_de_entrada, segundos) o None si no hay nada que corregir
-    (sin medición, corrimiento inaudible o medición absurda).
+    sin mirar la línea de tiempo común. La señal que va ADELANTADA en
+    contenido es la de MAYOR marca (en su cero ya muestra un momento
+    más nuevo). Devuelve (índice_de_entrada, segundos) o None (sin
+    medición, corrimiento inaudible o medición absurda).
+
+    NOTA v1.3.24: la v1.3.18 aplicaba este resultado con «-itsoffset»
+    al grabar; la v1.3.24 retiró esa aplicación (sondeos secuenciales
+    sobre una ventana móvil = correcciones falsas de segundos) y la
+    grabación conserva las marcas con «-copyts». La función queda como
+    utilidad de diagnóstico.
     """
     if inicio_video is None or inicio_audio is None:
         return None
@@ -204,7 +214,7 @@ def _desfase_entre(inicio_video, inicio_audio):
     return (1, round(-d, 3))
 
 
-def _cmd_grabar(fuente, outdir, start_number=0, en_vivo=False, desfase=None):
+def _cmd_grabar(fuente, outdir, start_number=0, en_vivo=False):
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "warning"]
     # La fuente puede traer DOS URLs unidas por salto de línea (video y
     # audio por separado, desde resolver.py): cada una es una entrada de
@@ -212,27 +222,50 @@ def _cmd_grabar(fuente, outdir, start_number=0, en_vivo=False, desfase=None):
     # sola URL el comando es el histórico.
     entradas = [l.strip() for l in str(fuente).splitlines() if l.strip()]
     if not entradas: entradas = [str(fuente)]
-    # Sincronía audio/video con DOS señales en vivo (el par «bv*+ba» del
-    # resolver): cada una trae su propio reloj y la voz se iba quedando
-    # detrás del video, peor a más horas de sesión.
+    # Sincronía audio/video con DOS señales (el par «bv*+ba» del
+    # resolver): las dos listas de un mismo directo comparten UNA línea
+    # de tiempo (la del directo), pero cada una arranca con su propia
+    # marca (start_time) y la diferencia ronda los 2 s. Si FFmpeg
+    # normaliza cada entrada a su propio cero, el contenido nace
+    # desalineado en esa diferencia — y en cualquier dirección: la voz
+    # tarde (lo que vio Jose el 2026-11-27) o la voz ANTES de que se
+    # muevan los labios (lo que vio el 2026-11-28).
     #
     # v1.3.15 lo intentó con «use_wallclock_as_timestamps» (sellar cada
     # paquete con la hora de LLEGADA) y salió mal: las señales en vivo
     # llegan por pedazos, los paquetes de un pedazo comparten casi la
     # misma hora y la imagen resultante SE CONGELA a tramos mientras el
-    # audio sigue (visto por Jose en una grabación real el 2026-11-27).
-    # v1.3.17 lo retira y usa el mecanismo seguro: los tiempos propios
-    # de cada señal NO se tocan (la imagen jamás se congela por esto) y
-    # el AUDIO se ajusta con «aresample=async=1», que estira o encoge el
-    # audio de forma imperceptible (muestras por segundo) para que siga
-    # el reloj del video durante horas. La rotación de captura cada
-    # MAX_CAPTURA_CONTINUA_S (v1.3.15) se queda: acota lo que cualquier
-    # desfase residual pueda acumular. Solo en vivo y con dos entradas:
-    # una señal combinada ya trae audio y video en un solo reloj.
+    # audio sigue. v1.3.17 lo retiró y dejó el ajuste fino al audio con
+    # «aresample=async=1» (se queda: sigue el reloj del video durante
+    # horas sin tocar la imagen). v1.3.18 añadió una compensación del
+    # corrimiento de nacimiento: sondear el start_time de cada señal y
+    # retrasar la adelantada con «-itsoffset». La v1.3.24 RETIRA esa
+    # compensación: los dos sondeos son operaciones de red SECUENCIALES
+    # sobre una lista en vivo cuya ventana se desplaza sin parar; si la
+    # ventana se mueve entre el sondeo del video y el del audio (o hasta
+    # que FFmpeg arranca), la «corrección» calculada es falsa y el error
+    # queda clavado en TODA la grabación — medido en laboratorio con las
+    # funciones reales: un corrimiento de ventana de 5 s convierte el
+    # arreglo en un desfase de −5,0 s (la voz antes que los labios) en
+    # cada segmento y en cada clip cortado de esa media hora. Y si el
+    # sondeo fallaba (None) o el corrimiento pasaba de 8 s, no se
+    # compensaba nada y el error crudo quedaba igual.
+    #
+    # La corrección de la v1.3.24 no mide ni retrasa nada: «-copyts»
+    # antes de cada entrada hace que FFmpeg CONSERVE las marcas
+    # absolutas reales de cada señal; como ambas comparten la línea de
+    # tiempo del directo, el contenido nace alineado por construcción,
+    # en cualquier dirección del corrimiento y sin sondeos. Medido en
+    # laboratorio (fuentes flash/pitido por este mismo comando): 0/−1 ms
+    # en régimen permanente en ambas direcciones, frente a ±2 s sin
+    # compensar y −5 s con la compensación falseada. La rotación de
+    # captura cada MAX_CAPTURA_CONTINUA_S (v1.3.15) se queda: acota lo
+    # que cualquier residuo pueda acumular. El «-copyts» va solo con dos
+    # o más entradas: una señal combinada ya trae un solo reloj y su
+    # comando queda como el histórico.
     dos_senales_vivo = en_vivo and len(entradas) > 1
     for i, entrada in enumerate(entradas):
-        if desfase and desfase[0] == i:
-            cmd += ["-itsoffset", f"{desfase[1]:.3f}"]
+        if len(entradas) > 1: cmd += ["-copyts"]
         if en_vivo: cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
         cmd += ["-i", entrada]
     cmd += ["-map", "0:v:0?", "-map", f"{len(entradas) - 1}:a:0?",
@@ -421,23 +454,17 @@ class Recorder:
         start_number = 0
         while not self.detener_flag.is_set():
             log = open(self.outdir / "ffmpeg.log", "ab")
-            # Compensación de nacimiento (v1.3.18): con dos señales en
-            # vivo se mide la marca de arranque de cada una y se retrasa
-            # la adelantada (ver _desfase_entre). Se mide en CADA
-            # lanzamiento: reconexión y rotación traen URLs frescas y el
-            # corrimiento puede cambiar con ellas. Si la medición falla,
-            # desfase=None y la grabación sigue como siempre.
-            desfase = None
-            if self.en_vivo:
-                entradas = [l.strip() for l in str(self.fuente).splitlines() if l.strip()]
-                if len(entradas) > 1:
-                    desfase = _desfase_entre(_sondear_inicio(entradas[0]),
-                                             _sondear_inicio(entradas[-1]))
-                    if desfase:
-                        print(f"Grabación: desfase entre señales de {desfase[1]:.2f} s; "
-                              f"se retrasa la entrada {desfase[0]} para alinear audio y video.")
-            self.proc = subprocess.Popen(_cmd_grabar(self.fuente, self.outdir, start_number, self.en_vivo,
-                                                     desfase=desfase),
+            # Sincronía de nacimiento (v1.3.24): ya NO se sondea ni se
+            # compensa nada al lanzar (la compensación de la v1.3.18
+            # podía falsearse si la ventana del directo se movía entre
+            # los dos sondeos: ver el comentario de _cmd_grabar). Con
+            # dos señales, «-copyts» conserva la línea de tiempo común
+            # del directo y el contenido nace alineado por construcción.
+            entradas = [l.strip() for l in str(self.fuente).splitlines() if l.strip()]
+            if len(entradas) > 1:
+                print("Grabación: dos señales; se conserva su línea de tiempo "
+                      "común (copyts) para que audio y video nazcan alineados.")
+            self.proc = subprocess.Popen(_cmd_grabar(self.fuente, self.outdir, start_number, self.en_vivo),
                                          stdout=subprocess.DEVNULL, stderr=log, creationflags=SIN_VENTANA)
             self._anotar_pid()
             self._log_fh = log
@@ -637,7 +664,12 @@ class Recorder:
             lineas.append(f"file '{ruta}'\n")
         lista.write_text("".join(lineas), encoding="utf-8")
         parcial = self.outdir / (Path(salida).stem + ".parcial.mp4")
-        r = subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lista),
+        # «-copyts» (v1.3.24): sin él, el demuxer concat ignora las
+        # listas de edición de los MP4 y el video de la película unida
+        # nace ~66 ms desplazado contra el audio (medido en laboratorio
+        # con fuentes flash/pitido: −66 ms constantes; con «-copyts»,
+        # 0 ms). El mismo arreglo que el concat del radar (radar.py).
+        r = subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-copyts", "-i", str(lista),
                             "-c", "copy", "-f", "mp4", str(parcial)],
                            capture_output=True, text=True, timeout=3600, cwd=str(self.outdir), creationflags=SIN_VENTANA)
         if r.returncode != 0 or not self._film_valida(parcial):
