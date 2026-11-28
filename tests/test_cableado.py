@@ -278,3 +278,44 @@ def test_d_css_tarjeta_navegable_con_hover_y_foco():
     assert ".card.nav:hover" in STYLE, "Falta el realce al hover de .card.nav."
     assert ".card.nav:focus-visible" in STYLE, (
         "Falta el realce de foco visible (:focus-visible) de .card.nav.")
+
+
+# ---------------------------------------------------------------------------
+# (e) Menú simplificado (pedido de Jose, 2026-11-28): el menú lateral solo
+# muestra «Centro LIVE» y «Clips generados», y Centro LIVE es la vista por
+# defecto al abrir el panel. Las demás secciones NO se borran: siguen en
+# index.html y se abren con ir('…') (diagnósticos, Administración…).
+# ---------------------------------------------------------------------------
+def _secciones_menu():
+    """Claves del arreglo SECCIONES de app.js, en orden de render del menú."""
+    m = re.search(r"const SECCIONES = \[(.*?)\];", APPJS, re.S)
+    assert m, "No se encontró el arreglo SECCIONES en app.js."
+    return re.findall(r'\["([^"]+)",', m.group(1))
+
+
+def test_e_menu_solo_centro_live_y_clips_generados():
+    assert _secciones_menu() == ["centro", "clips"], (
+        "El menú lateral debe tener SOLO «centro» y «clips» en ese orden "
+        f"(pedido de Jose, 2026-11-28); hoy tiene: {_secciones_menu()}.")
+
+
+def test_e_vista_por_defecto_es_centro_live():
+    assert 'ir("centro")' in APPJS and 'ir("inicio")' not in APPJS, (
+        "mostrarApp() debe aterrizar en Centro LIVE (ir(\"centro\")), "
+        "no en Inicio.")
+    assert '<section data-sec="centro">' in INDEX, (
+        "La sección «centro» debe ser la visible por defecto en el HTML "
+        "(sin clase oculto).")
+    assert '<section data-sec="inicio" class="oculto">' in INDEX, (
+        "La sección «inicio» debe arrancar oculta en el HTML.")
+
+
+def test_e_secciones_fuera_del_menu_siguen_existiendo():
+    esperadas = {"inicio", "centro", "radar", "proyecto", "importar",
+                 "analizar", "clips", "biblioteca", "editor", "redes",
+                 "publicar", "calendario", "historial", "stats", "config",
+                 "admin"}
+    faltantes = esperadas - _secciones_html()
+    assert not faltantes, (
+        "Secciones que salieron del menú pero deben SEGUIR existiendo en "
+        f"index.html (se abren con ir('…')): {sorted(faltantes)}.")

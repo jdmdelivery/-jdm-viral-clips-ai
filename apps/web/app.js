@@ -1,5 +1,9 @@
 // JDM VIRAL CLIPS AI — panel. Todo sale de la API; estados vacíos honestos.
-const SECCIONES = [["inicio","🏠 Inicio"],["centro","🔴 Centro LIVE"],["radar","📡 LIVE VIRAL RADAR"],["proyecto","🆕 Nuevo proyecto"],["importar","📥 Importar videos"],["analizar","🤖 Analizar con IA"],["clips","🎬 Clips generados"],["biblioteca","📚 Biblioteca"],["editor","✂️ Editor"],["redes","🌐 Mis redes sociales"],["publicar","📤 Publicar clips"],["calendario","📅 Calendario"],["historial","🕘 Historial"],["stats","📊 Estadísticas"],["config","⚙️ Configuración"],["admin","🛠 Administración"]];
+// Menú visible (pedido de Jose, 2026-11-28): SOLO lo que se usa a diario,
+// Centro LIVE y Clips generados. Las demás secciones SIGUEN existiendo en
+// index.html y se abren con ir('…') (radar, analizar, publicar, admin…);
+// solo salieron del menú, no se borró ninguna vista ni funcionalidad.
+const SECCIONES = [["centro","🔴 Centro LIVE"],["clips","🎬 Clips generados"]];
 let token = localStorage.getItem("jdm_token") || "";
 let sesionElegida = localStorage.getItem("jdm_sesion") || "";
 let motorConectado = null, ultimoEstadoMotor = null; // null = aún sin comprobar
@@ -89,7 +93,7 @@ function salir() { guardarToken(""); location.reload(); }
 function mostrarApp(email) {
   $("login").classList.add("oculto"); $("app").classList.remove("oculto"); $("usr").textContent = email || "";
   $("menu").innerHTML = SECCIONES.map(([k, v]) => `<button data-sec="${k}" onclick="ir('${k}')">${v}</button>`).join("");
-  ir("inicio");
+  ir("centro");
 }
 // Destino de navegación de cada tarjeta de estadísticas (Inicio y Estadísticas).
 // Solo secciones reales del panel (data-sec de index.html). Una etiqueta sin
