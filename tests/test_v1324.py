@@ -235,9 +235,9 @@ def test_union_del_radar_conserva_la_sincronia(tmp_path):
 
 
 def test_version_1_3_24_y_manifiesto():
-    assert worker_mod.VERSION == "1.3.24"
+    assert worker_mod.VERSION == "1.3.25"
     manifiesto = json.loads((ROOT / "worker-windows" / "manifest.json")
                             .read_text(encoding="utf-8"))
-    assert manifiesto["version"] == "1.3.24"
+    assert manifiesto["version"] == "1.3.25"
     assert "recorder.py" in manifiesto["files"]
     assert "radar.py" in manifiesto["files"]

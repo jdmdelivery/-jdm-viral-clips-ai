@@ -26,7 +26,18 @@ distinto del Edge/Chrome de uso diario de Jose:
 
 Nada sale de esta PC: el CDP escucha solo en 127.0.0.1 y las cookies
 se quedan en la carpeta de datos del motor, igual que el cookies.txt
-manual de la v1.3.13. Solo biblioteca estándar."""
+manual de la v1.3.13. Solo biblioteca estándar.
+
+v1.3.25 — la ventana de inicio de sesión se abre SIN el puerto de
+depuración: Google desconfía de los navegadores lanzados con
+--remote-debugging-port y bloqueaba el inicio de sesión en esa
+ventana («este navegador puede no ser seguro»; Jose, 2026-12-03:
+«iniciar sesión no me deja»). Ahora la ventana de login es un
+navegador completamente normal con el perfil dedicado: Jose inicia
+sesión y la CIERRA, y el motor levanta el perfil sin ventana, ya con
+puerto, solo para exportar las cookies. Si la ventana sigue abierta
+al exportar, el perfil queda «en uso» y el aviso lo dice: cerrarla y
+volver a darle a GRABAR."""
 import base64, json, os, secrets, shutil, socket, struct, subprocess, time
 import urllib.request
 from pathlib import Path
@@ -388,12 +399,16 @@ def _buscar_navegador():
     return None
 
 
-def _lanzar_navegador(carpeta=None, visible=False, url=None):
-    """Lanza el navegador del motor con su perfil dedicado y el
-    puerto CDP. visible=True abre la ventana para que Jose inicie
-    sesión (SIN el flag de «sin ventana»: la ventana ES el objetivo);
-    visible=False lo levanta headless solo para exportar cookies.
+def _lanzar_navegador(carpeta=None, visible=False, url=None, con_cdp=None):
+    """Lanza el navegador del motor con su perfil dedicado.
+    visible=True abre la ventana para que Jose inicie sesión (SIN el
+    flag de «sin ventana»: la ventana ES el objetivo) y SIN puerto de
+    depuración (v1.3.25: con --remote-debugging-port Google bloquea
+    el inicio de sesión en esa ventana); visible=False lo levanta
+    headless CON el puerto CDP, solo para exportar cookies.
     Devuelve True si el proceso arrancó."""
+    if con_cdp is None:
+        con_cdp = not visible
     exe = _buscar_navegador()
     if not exe:
         return False
@@ -403,8 +418,9 @@ def _lanzar_navegador(carpeta=None, visible=False, url=None):
     except OSError:
         return False
     args = [exe, f"--user-data-dir={perfil}",
-            f"--remote-debugging-port={PUERTO_CDP}",
             "--no-first-run", "--no-default-browser-check"]
+    if con_cdp:
+        args.append(f"--remote-debugging-port={PUERTO_CDP}")
     if visible:
         args.append(url or URL_YOUTUBE)
         flags = 0
@@ -452,7 +468,13 @@ def exportar_cookies_cdp(carpeta=None):
         if not _lanzar_navegador(carpeta, visible=False):
             return False, "no se encontró Edge ni Chrome en esta PC"
         if not _esperar_cdp():
-            return False, "el navegador del motor no abrió el puerto CDP"
+            # El proceso arrancó pero el puerto nunca respondió: casi
+            # seguro hay OTRA instancia con el mismo perfil abierta
+            # (la ventana de login de la v1.3.25 no lleva puerto) y el
+            # lanzamiento se le entregó a ella en vez de abrir uno
+            # nuevo. El perfil queda «en uso» hasta cerrarla.
+            return False, ("el perfil del motor está en uso: la ventana "
+                           "de YouTube del motor sigue abierta")
         cookies = cdp_todas_las_cookies()
     if cookies is None:
         return False, "el CDP no entregó las cookies del perfil"
@@ -489,21 +511,30 @@ def refrescar_sesion(carpeta=None):
         print(f"Sesión de YouTube del motor: {motivo}.")
         return True, ""
     print(f"Sesión de YouTube del motor: no se pudo refrescar ({motivo}).")
+    if "en uso" in motivo:
+        # La ventana de login (sin puerto desde la v1.3.25) sigue
+        # abierta y retiene el perfil: hay que cerrarla para que el
+        # motor pueda leer la sesión ya iniciada.
+        return False, ("La ventana de YouTube del motor sigue abierta: "
+                       "si ya iniciaste sesión en ella, CIÉRRALA y "
+                       "vuelve a darle a GRABAR; el motor lee la sesión "
+                       "con la ventana cerrada.")
     if "aún no tiene la sesión" not in motivo and "no entregó" not in motivo:
-        # Sin navegador, sin puerto CDP o sin poder escribir el
-        # archivo: no hay ventana que abrir que lo arregle; manda el
-        # error honesto de siempre del resolver.
+        # Sin navegador o sin poder escribir el archivo: no hay
+        # ventana que abrir que lo arregle; manda el error honesto
+        # de siempre del resolver.
         return False, ""
     if _ventana_abierta:
         return False, ("La ventana de inicio de sesión del motor ya se "
                         "abrió antes: inicia sesión en YouTube en esa "
-                        "ventana (es solo una vez) y vuelve a darle a "
-                        "GRABAR.")
+                        "ventana (es solo una vez), ciérrala al "
+                        "terminar y vuelve a darle a GRABAR.")
     if abrir_ventana_login(carpeta):
         _ventana_abierta = True
         return False, ("Se abrió una ventana del navegador del motor "
                        "con YouTube: inicia sesión ahí con tu cuenta "
-                       "(es solo una vez) y vuelve a darle a GRABAR. "
-                       "El motor guarda esa sesión en su propio perfil "
-                       "y no te la volverá a pedir.")
+                       "(es solo una vez) y CIÉRRALA al terminar; "
+                       "después vuelve a darle a GRABAR. El motor "
+                       "guarda esa sesión en su propio perfil y no te "
+                       "la volverá a pedir.")
     return False, ""
