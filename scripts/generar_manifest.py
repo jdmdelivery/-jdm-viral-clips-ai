@@ -16,11 +16,11 @@ EXTRAS = ("requirements.txt", "install-worker.ps1", "install-worker.bat")
 
 
 def sha256_de(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for bloque in iter(lambda: f.read(1024 * 1024), b""):
-            digest.update(bloque)
-    return digest.hexdigest()
+    # El actualizador descarga de GitHub, que guarda los textos con LF; en
+    # Windows (core.autocrlf) la copia de trabajo tiene CRLF y su hash no
+    # coincidiría: el motor rechazaría toda la actualización.
+    datos = Path(path).read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(datos).hexdigest()
 
 
 def main():
