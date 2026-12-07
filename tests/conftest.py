@@ -15,6 +15,24 @@ def _aislar_copias_de_prueba(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(apimain, "CLIPS_DIR", carpeta)
 
 
+def _fijar_subidas_automaticas(valor):
+    import main as apimain
+    s = apimain.SessionLocal()
+    try:
+        apimain._cfg_set(s, "subidas_automaticas", valor); s.commit()
+    finally:
+        s.close()
+
+
+@pytest.fixture
+def modo_subidas_antiguo():
+    """Para pruebas de la mecánica de subida: activa el modo antiguo (toda
+    subida aceptada) y lo devuelve a «solo lo pedido» al terminar."""
+    _fijar_subidas_automaticas(True)
+    yield
+    _fijar_subidas_automaticas(False)
+
+
 @pytest.fixture(autouse=True)
 def _cola_limpia_entre_pruebas():
     """Un trabajo pendiente de otra prueba no puede ser reclamado por esta."""

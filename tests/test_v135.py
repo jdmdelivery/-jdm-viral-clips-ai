@@ -102,6 +102,8 @@ class _RecorderFalso:
 
 
 class _ApiFalsa:
+    subidas_automaticas = True  # mecánica del modo antiguo (v1.3.26 la apaga por defecto)
+
     def __init__(self):
         self.reportes = []    # (eventos, clips) por cada reporte en vivo
         self.subidas = []     # (clip_id, ruta) de la copia automática

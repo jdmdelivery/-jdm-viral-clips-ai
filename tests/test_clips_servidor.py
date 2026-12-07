@@ -89,6 +89,7 @@ def _limpiar_copia(cid):
 
 
 # ---------- API: subida y lectura de la copia ----------
+@pytest.mark.usefixtures("modo_subidas_antiguo")
 def test_subida_y_lectura_de_la_copia_ida_y_vuelta():
     h = _usuario(); _worker(h)
     _, wh = _worker(h, "PC clips 2")
@@ -143,6 +144,7 @@ def test_archivo_clip_inexistente_404():
     assert client.post("/clips/999999/solicitar-subida", headers=h).status_code == 404
 
 
+@pytest.mark.usefixtures("modo_subidas_antiguo")
 def test_subida_sobre_el_limite_413_y_sin_marca(monkeypatch):
     h = _usuario(); _, wh = _worker(h, "PC clips 4")
     cid = _crear_clip()
@@ -288,7 +290,13 @@ def test_apiclient_subir_clip_contra_stub(tmp_path):
 def test_subida_automatica_tras_completar(tmp_path):
     video = tmp_path / "auto.mp4"
     video.write_bytes(BYTES)
+    # v1.3.26: por defecto NO se sube nada al completar.
+    apagada = _ApiSubida()
+    worker_mod._subir_copias_automaticas(
+        {"clips": [{"file_path": str(video)}]}, {"ok": True, "clip_ids": [9]}, apagada)
+    assert apagada.llamadas == []
     api = _ApiSubida()
+    api.subidas_automaticas = True
     worker_mod._subir_copias_automaticas(
         {"clips": [{"file_path": str(video)}]}, {"ok": True, "clip_ids": [9]}, api)
     assert api.llamadas == [(9, str(video))]
@@ -298,6 +306,7 @@ def test_subida_automatica_tras_completar(tmp_path):
     assert api2.llamadas == []
     # Si la subida falla, NO se propaga: el clip queda creado y se pide luego.
     class _ApiQueFalla:
+        subidas_automaticas = True
         def subir_clip(self, clip_id, ruta):
             raise RuntimeError("red caída")
     worker_mod._subir_copias_automaticas(
@@ -315,7 +324,14 @@ def test_radar_sube_copia_tras_reportar(tmp_path):
         def subir_clip(self, clip_id, ruta):
             self.subidas.append((clip_id, ruta))
             return {"ok": True}
+    # v1.3.26: por defecto el radar reporta el clip pero NO lo sube.
+    apagada = _ApiRadar()
+    radar = RadarSesion(None, 5, apagada, tmp_path)
+    assert radar._reportar([{"start_s": 0, "end_s": 30}],
+                           [{"file_path": str(video), "event_index": 0}]) is True
+    assert apagada.subidas == []
     api = _ApiRadar()
+    api.subidas_automaticas = True
     radar = RadarSesion(None, 5, api, tmp_path)
     ok = radar._reportar([{"start_s": 0, "end_s": 30}],
                          [{"file_path": str(video), "event_index": 0}])

@@ -5,7 +5,7 @@ Uso: python worker.py --config worker-config.json   (ver README.md)"""
 import argparse, json, os, subprocess, sys, threading, time
 from pathlib import Path
 
-VERSION = "1.3.25"
+VERSION = "1.3.26"
 sys.path.insert(0, str(Path(__file__).parent))
 from procesos import SIN_VENTANA
 import instancia
@@ -298,6 +298,7 @@ def _subir_copias_automaticas(resultado, detalle, api):
     Es best-effort y nunca tumba el bucle: si una subida falla, el clip
     queda creado igual y la copia se puede pedir desde el panel."""
     if not detalle or api is None: return
+    if not getattr(api, "subidas_automaticas", False): return
     ids = detalle.get("clip_ids") or []
     for info, cid in zip((resultado or {}).get("clips") or [], ids):
         ruta = (info or {}).get("file_path")
@@ -563,7 +564,8 @@ def main():
             print(f"Actualizador: no se pudo iniciar el hilo: {e}")
     else:
         print("Actualizador: desactivado en esta configuración local.")
-    api = ApiClient(cfg["api_url"], cfg["worker_token"], cfg.get("cola_offline", "cola-offline.json"))
+    api = ApiClient(cfg["api_url"], cfg["worker_token"], cfg.get("cola_offline", "cola-offline.json"),
+                    subidas_automaticas=bool(cfg.get("subidas_automaticas", False)))
     # El latido va en su propio hilo: el bucle de trabajos puede quedar
     # ocupado minutos con un trabajo largo y el chip no debe pasar a
     # «desconectado» por eso (ver _hilo_latido).

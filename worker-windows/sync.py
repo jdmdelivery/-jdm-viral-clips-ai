@@ -5,10 +5,13 @@ from pathlib import Path
 import requests
 
 class ApiClient:
-    def __init__(self, base_url, worker_token, cola_path=None):
+    def __init__(self, base_url, worker_token, cola_path=None, subidas_automaticas=False):
         self.base = base_url.rstrip("/")
         self.headers = {"X-Worker-Token": worker_token}
         self.cola_path = Path(cola_path or "cola-offline.json")
+        # Apagado por defecto: los clips se quedan en esta PC y solo se sube
+        # lo que se pide explícitamente (trabajo «subir_clip»).
+        self.subidas_automaticas = bool(subidas_automaticas)
     def _req(self, metodo, ruta, **kw):
         return requests.request(metodo, self.base + ruta, headers=self.headers, timeout=30, **kw)
     def heartbeat(self, version=None):

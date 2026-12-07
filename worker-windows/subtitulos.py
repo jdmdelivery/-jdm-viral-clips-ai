@@ -554,8 +554,10 @@ class ColaSubtitulos:
         except Exception:
             pass
 
-    def _sincronizar(self, resultado):
-        """Avisa el estado y sube el MP4. La ruta de esta PC no se envía como archivo de la API."""
+    def _sincronizar(self, resultado, forzar_subida=False):
+        """Avisa el estado y, si las subidas automáticas están activas o el
+        usuario pidió la corrección, sube el MP4. La ruta de esta PC no se
+        envía como archivo de la API."""
         origen = resultado.get("origen") or ""
         estado = resultado.get("estado") or ("listo" if resultado.get("ok") else "error")
         avisar = getattr(self.api, "reportar_subtitulos", None)
@@ -569,6 +571,8 @@ class ColaSubtitulos:
         clip_id = resp.get("clip_id") if isinstance(resp, dict) else None
         mp4 = resultado.get("subtitulado") or ""
         subir = getattr(self.api, "subir_subtitulado", None)
+        if not (forzar_subida or getattr(self.api, "subidas_automaticas", False)):
+            subir = None
         if resultado.get("ok") and clip_id and subir and mp4 and Path(mp4).is_file():
             try:
                 subir(int(clip_id), mp4)
@@ -594,7 +598,7 @@ class ColaSubtitulos:
                 if not _estable(mp4, 0.4):
                     continue
                 print(f"Subtítulos: aplicando corrección de {mp4.name}")
-                self._sincronizar(aplicar_texto_corregido(mp4, self.modelo))
+                self._sincronizar(aplicar_texto_corregido(mp4, self.modelo), forzar_subida=True)
                 return
             try:
                 if mp4.stat().st_mtime < self.desde:

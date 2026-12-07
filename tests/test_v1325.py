@@ -86,8 +86,8 @@ def test_aviso_primera_ventana_pide_cerrarla_al_terminar(monkeypatch):
 
 def test_version_1_3_25_y_manifiesto():
     import worker as worker_mod
-    assert worker_mod.VERSION == "1.3.25"
+    assert worker_mod.VERSION == "1.3.26"
     manifiesto = json.loads((REPO / "worker-windows" / "manifest.json")
                             .read_text(encoding="utf-8"))
-    assert manifiesto["version"] == "1.3.25"
+    assert manifiesto["version"] == "1.3.26"
     assert "sesion_youtube.py" in manifiesto["files"]

@@ -199,6 +199,8 @@ class RadarSesion:
         # sin tocar la grabación. La API devuelve los ids en «clip_ids», en el
         # mismo orden que los clips enviados; si la subida falla, el clip
         # queda creado igual y la copia se puede pedir desde el panel.
+        if not getattr(self.api, "subidas_automaticas", False):
+            return True
         subir = getattr(self.api, "subir_clip", None)
         subir_thumb = getattr(self.api, "subir_miniatura", None)
         ids = (respuesta or {}).get("clip_ids") or []

@@ -573,6 +573,19 @@ def _job_subir_clip_activo(s, clip_id):
         except Exception: continue
         if p.get("clip_id") == clip_id: return j
     return None
+SUBIDA_NO_PEDIDA = ("Subida rechazada: los clips se guardan solo en tu PC. Únicamente se sube "
+                    "un clip seleccionado para publicar o pedido desde el panel.")
+def _subida_autorizada(s, c, clase="original"):
+    """Las copias al servidor/R2 solo entran si alguien las pidió: un trabajo
+    «subir_clip» activo de ese clip (botón VER/DESCARGAR o selección para
+    publicar) o, para el subtitulado, una corrección pedida por el usuario.
+    El interruptor «subidas_automaticas» de Config vuelve al modo antiguo."""
+    if _cfg_get(s, "subidas_automaticas", False):
+        return True
+    if clase == "subtitulado":
+        return (getattr(c, "subtitulo_estado", "") == "corregir"
+                or _job_corregir_subtitulos(s, c.id) is not None)
+    return _job_subir_clip_activo(s, c.id) is not None
 def evaluar_piloto(s, evento):
     """Etapa 5 — Piloto Automático: si está activo, el score alcanza el mínimo y la hora
     cae en la ventana, encola UN Job «generar_clip» para el evento (anti-duplicados por
@@ -1501,6 +1514,8 @@ async def subir_subtitulado(cid: int, request: Request, w=Depends(worker_auth), 
     clip, sin usar la ruta de origen y sin reemplazar el original."""
     c = s.get(Clip, cid)
     if not c: raise HTTPException(404, "Clip no encontrado")
+    if not _subida_autorizada(s, c, "subtitulado"):
+        raise HTTPException(409, SUBIDA_NO_PEDIDA)
     almacen = almacen_r2.desde_entorno()
     if almacen is not None:
         import tempfile
@@ -1741,6 +1756,8 @@ async def subir_archivo_clip(cid: int, request: Request, w=Depends(worker_auth),
     (200 MB): 413 si se pasa, sin dejar archivo parcial marcado."""
     c = s.get(Clip, cid)
     if not c: raise HTTPException(404, "Clip no encontrado")
+    if not _subida_autorizada(s, c):
+        raise HTTPException(409, SUBIDA_NO_PEDIDA)
     declarado = request.headers.get("content-length")
     if declarado:
         try:
@@ -1812,6 +1829,8 @@ async def subir_miniatura_clip(cid: int, request: Request, w=Depends(worker_auth
     imagen derivada del mismo clip, no el original)."""
     c = s.get(Clip, cid)
     if not c: raise HTTPException(404, "Clip no encontrado")
+    if not _subida_autorizada(s, c):
+        raise HTTPException(409, SUBIDA_NO_PEDIDA)
     datos = await request.body()
     if not datos:
         raise HTTPException(400, "La miniatura llegó vacía: no se guardó ninguna copia")

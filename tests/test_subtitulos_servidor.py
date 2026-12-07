@@ -74,6 +74,7 @@ def _fila(cid):
         s.close()
 
 
+@pytest.mark.usefixtures("modo_subidas_antiguo")
 def test_subida_registra_clave_y_no_ruta_de_windows(tmp_path):
     dueno = _entrar("dueno-subs@test.do")
     otro = _entrar("otro-subs@test.do")
@@ -115,6 +116,7 @@ def test_subida_registra_clave_y_no_ruta_de_windows(tmp_path):
     assert all(c["id"] != cid for c in client.get("/clips", headers=otro).json())
 
 
+@pytest.mark.usefixtures("modo_subidas_antiguo")
 def test_render_sin_almacen_persistente_no_guarda(monkeypatch):
     dueno = _entrar("render-subs@test.do")
     wh = _worker(dueno)
@@ -127,6 +129,7 @@ def test_render_sin_almacen_persistente_no_guarda(monkeypatch):
     assert not list(apimain.CLIPS_DIR.glob(f"clip_{cid}.subtitulado.mp4"))
 
 
+@pytest.mark.usefixtures("modo_subidas_antiguo")
 def test_borrado_quita_el_derivado_y_deja_el_otro_clip(tmp_path):
     dueno = _entrar("borra-subs@test.do")
     wh = _worker(dueno)
@@ -178,6 +181,7 @@ def test_correccion_encola_trabajo_sin_escribir_ruta_windows(tmp_path):
     assert r2.json()["job_id"] == r.json()["job_id"]
 
 
+@pytest.mark.usefixtures("modo_subidas_antiguo")
 def test_el_archivo_sigue_despues_de_otro_proceso():
     dueno = _entrar("reinicio-subs@test.do")
     wh = _worker(dueno)
@@ -277,6 +281,7 @@ class _R2Falso:
         return f"r2://jdm-viral-clips/{clave}"
 
 
+@pytest.mark.usefixtures("modo_subidas_antiguo")
 def test_r2_guarda_subtitulado_sin_disco_y_no_pisa(monkeypatch, tmp_path):
     falso = _R2Falso()
     monkeypatch.setattr(apimain.almacen_r2, "desde_entorno", lambda: falso)
@@ -304,6 +309,7 @@ def test_r2_guarda_subtitulado_sin_disco_y_no_pisa(monkeypatch, tmp_path):
     assert clave not in falso.objs
 
 
+@pytest.mark.usefixtures("modo_subidas_antiguo")
 def test_original_en_r2_se_reproduce_aunque_la_ruta_local_no_exista(monkeypatch, tmp_path):
     """En Render la ruta de Windows no existe. La copia R2 debe reproducirse, no devolver 500."""
     falso = _R2Falso()

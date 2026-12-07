@@ -195,9 +195,9 @@ def test_radar_reporta_duracion_real(tmp_path):
 
 
 def test_version_1_3_23_y_manifiesto():
-    assert worker_mod.VERSION == "1.3.25"
+    assert worker_mod.VERSION == "1.3.26"
     manifiesto = json.loads((ROOT / "worker-windows" / "manifest.json")
                             .read_text(encoding="utf-8"))
-    assert manifiesto["version"] == "1.3.25"
+    assert manifiesto["version"] == "1.3.26"
     for nombre in ("clipper.py", "vision.py", "radar.py", "analyzer.py", "worker.py"):
         assert nombre in manifiesto["files"]

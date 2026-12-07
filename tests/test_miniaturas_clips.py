@@ -17,6 +17,7 @@ import json, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 import main as apimain
@@ -74,6 +75,7 @@ def test_ingesta_guarda_thumb_path_y_sesion():
     assert r.status_code == 404
 
 
+@pytest.mark.usefixtures("modo_subidas_antiguo")
 def test_subir_miniatura_y_servirla():
     h = _usuario(); wh = _worker(h)
     _, cid = _ingestar_clip_radar(h, wh)

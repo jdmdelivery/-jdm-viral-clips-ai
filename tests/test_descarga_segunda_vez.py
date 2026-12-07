@@ -27,6 +27,7 @@ Reproducción de las tres piezas del fallo:
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 import main as apimain
@@ -71,6 +72,7 @@ def _ruta_copia(cid):
 
 
 # ---------- 1: segunda descarga tras perderse la copia del servidor ----------
+@pytest.mark.usefixtures("modo_subidas_antiguo")
 def test_segunda_descarga_tras_perderse_la_copia():
     h, wh = _usuario(), _worker(_usuario())
     cid = _crear_clip()
