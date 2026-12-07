@@ -23,6 +23,48 @@ class ApiClient:
             return r.status_code == 200
         except requests.RequestException:
             return False
+    def reportar_almacen(self, version, almacen):
+        """Latido con el resumen del almacenamiento local. Devuelve el JSON
+        de la API (incluye «carpeta_local» si el dueño eligió otra) o None."""
+        try:
+            r = self._req("POST", "/workers/heartbeat",
+                          json={"version": version, "almacen_local": almacen})
+            return r.json() if r.status_code == 200 else None
+        except (requests.RequestException, ValueError):
+            return None
+    def subida_directa(self, clip_id, ruta, thumb=None):
+        """Sube el clip DIRECTO a R2 con una URL firmada que entrega la API:
+        el video nunca pasa por el servidor. Devuelve None si la API no
+        tiene R2 (el llamador usa la subida clásica), o un dict con el
+        resultado. Si R2 ya tiene el mismo archivo, no se sube de nuevo."""
+        import hashlib
+        digest = hashlib.sha256()
+        with open(ruta, "rb") as f:
+            for bloque in iter(lambda: f.read(1024 * 1024), b""):
+                digest.update(bloque)
+        sha, tam = digest.hexdigest(), Path(ruta).stat().st_size
+        r = self._req("POST", f"/clips/{clip_id}/subida-directa", json={"sha256": sha, "bytes": tam})
+        r.raise_for_status()
+        plan = r.json()
+        if plan.get("modo") == "servidor":
+            return None
+        if plan.get("modo") == "ya_existe":
+            return {"modo": "ya_existe", "bytes": 0, "miniatura": False}
+        with open(ruta, "rb") as f:
+            requests.put(plan["url_video"], data=f, headers={"Content-Type": "video/mp4"},
+                         timeout=600).raise_for_status()
+        miniatura = False
+        if thumb and Path(thumb).is_file() and plan.get("url_miniatura"):
+            try:
+                with open(thumb, "rb") as f:
+                    requests.put(plan["url_miniatura"], data=f, headers={"Content-Type": "image/jpeg"},
+                                 timeout=120).raise_for_status()
+                miniatura = True
+            except requests.RequestException:
+                pass
+        self._req("POST", f"/clips/{clip_id}/subida-directa/confirmar",
+                  json={"sha256": sha, "bytes": tam, "miniatura": miniatura}).raise_for_status()
+        return {"modo": "r2", "bytes": tam, "miniatura": miniatura}
     def descargar_proyecto(self, project_id, destino):
         """Descarga el video de un proyecto desde la API (GET /projects/{id}/file)
         en streaming: escribe a un .part y renombra atómicamente al completar."""

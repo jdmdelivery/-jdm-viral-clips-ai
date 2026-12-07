@@ -62,7 +62,8 @@ function ir(sec) {
   if (sec === "centro" && !ivMotor) ivMotor = setInterval(cargarMotor, 15000);
   if (sec === "radar" && !ivEventos) ivEventos = setInterval(cargarEventos, 15000);
   if (sec === "clips" && !ivClips) ivClips = setInterval(cargarClips, 20000);
-  ({inicio: cargarStats, stats: cargarStats, radar: cargarEventos, analizar: cargarAnalizar, clips: cargarClips,
+  ({inicio: cargarStats, stats: cargarStats, radar: cargarEventos, analizar: cargarAnalizar,
+    clips: () => {cargarClips(); cargarAlmacen();},
     biblioteca: cargarBiblioteca, editor: cargarEditor, redes: cargarRedes,
     publicar: () => {cargarClipSelects(); cargarPubs();},
     calendario: cargarCalendario, historial: cargarHistorial, config: cargarConfig, admin: cargarWorkers,
@@ -120,6 +121,41 @@ async function crearSesion() {
   catch (e) { setLiveMsg(e.message); }
 }
 // Estado del motor (trabajador): conectado solo si algún worker se vio hace ≤30 s.
+function tamanoLegible(n) {
+  if (n === null || n === undefined) return "—";
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0, v = Number(n);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return v.toFixed(i >= 3 ? 2 : 0) + " " + u[i];
+}
+const ESTADOS_TURNO = {seleccionado: "Elegido", subiendo: "Subiendo desde tu PC", publicado: "✅ Publicado",
+  error: "❌ No se publicó", sin_cuentas: "Elegido (sin cuentas conectadas: no se sube)",
+  sin_clip: "Sin clip que llegue al puntaje mínimo", vencido: "Vencido"};
+async function cargarAlmacen() {
+  const res = $("almacen-resumen"); if (!res) return;
+  try {
+    const a = await api("GET", "/almacen-local");
+    const m = (a.motores || [])[0];
+    res.textContent = m
+      ? `${tamanoLegible(m.bytes_total)} en ${m.videos} videos (clips ${tamanoLegible(m.bytes_clips)}, grabaciones ${tamanoLegible(m.bytes_grabaciones)}) · libre en disco: ${tamanoLegible(m.libre_bytes)} · carpeta: ${m.carpeta_clips}`
+      : "Tu PC todavía no ha informado el espacio (se mide cada 5 minutos con el motor encendido).";
+    const inp = $("almacen-carpeta");
+    if (inp && !inp.value) inp.value = a.carpeta_solicitada || (m ? String(m.carpeta_clips || "").replace(/[\\/]clips$/, "") : "");
+  } catch (e) { res.textContent = e.message; }
+  try {
+    const t = await api("GET", "/publicacion/turnos");
+    $("turnos-resumen").textContent = `Horarios: ${t.horarios.join(", ")} (${t.timezone}) · puntaje mínimo ${t.min_score} · ` +
+      (t.piloto_activo ? (t.plataformas_listas.length ? "publica en: " + t.plataformas_listas.join(", ") : "piloto activo, pero sin cuentas conectadas")
+                       : "piloto automático apagado: se elige el mejor clip, pero no se sube ni se publica");
+    $("turnos-tabla").innerHTML = tabla(t.turnos, [["Turno", r => esc(r.turno)],
+      ["Clip", r => r.clip_id ? `#${r.clip_id} ${esc(r.titulo || "")}` : "—"], ["Puntaje", r => esc(r.score ?? "—")],
+      ["Estado", r => esc(ESTADOS_TURNO[r.estado] || r.estado)]]);
+  } catch (e) { $("turnos-resumen").textContent = e.message; }
+}
+async function guardarCarpetaLocal() {
+  const carpeta = ($("almacen-carpeta").value || "").trim();
+  try { const r = await api("PUT", "/almacen-local", {carpeta}); $("almacen-msg").textContent = r.nota; }
+  catch (e) { $("almacen-msg").textContent = e.message; }
+}
 async function cargarMotor() {
   const chip = $("wk-chip"); if (!chip) return;
   try { const ws = await api("GET", "/workers");

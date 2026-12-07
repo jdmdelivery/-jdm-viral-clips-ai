@@ -85,9 +85,9 @@ def test_motor_apaga_subidas_automaticas_por_defecto():
 
 
 def test_version_1_3_26_y_manifiesto():
-    assert worker_mod.VERSION == "1.3.26"
+    assert worker_mod.VERSION == "1.3.27"
     raiz = Path(__file__).resolve().parents[1]
     manifiesto = json.loads((raiz / "worker-windows" / "manifest.json").read_text(encoding="utf-8"))
-    assert manifiesto["version"] == "1.3.26"
+    assert manifiesto["version"] == "1.3.27"
     for nombre in ("worker.py", "sync.py", "radar.py", "subtitulos.py"):
         assert nombre in manifiesto["files"]

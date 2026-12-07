@@ -72,6 +72,35 @@ class AlmacenR2:
         finally:
             resp.close()
 
+    def url_firmada(self, method, clave, expira_s=900, ahora=None):
+        """URL prefirmada (SigV4 por query string) para que la PC suba o lea
+        el objeto DIRECTO en R2, sin que el archivo pase por este servidor.
+        Caduca en expira_s segundos y solo vale para ese método y esa clave."""
+        ahora = ahora or datetime.now(timezone.utc)
+        amz_date = ahora.strftime("%Y%m%dT%H%M%SZ")
+        fecha = ahora.strftime("%Y%m%d")
+        alcance = f"{fecha}/auto/s3/aws4_request"
+        canonical_uri = "/" + quote(self.bucket, safe="") + "/" + quote(clave, safe="/")
+        params = {
+            "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+            "X-Amz-Credential": f"{self.access}/{alcance}",
+            "X-Amz-Date": amz_date,
+            "X-Amz-Expires": str(int(expira_s)),
+            "X-Amz-SignedHeaders": "host",
+        }
+        query = "&".join(f"{quote(k, safe='-_.~')}={quote(v, safe='-_.~')}" for k, v in sorted(params.items()))
+        canonical = "\n".join([method, canonical_uri, query, f"host:{self.host}\n", "host", "UNSIGNED-PAYLOAD"])
+        a_firmar = "\n".join(["AWS4-HMAC-SHA256", amz_date, alcance,
+                              hashlib.sha256(canonical.encode()).hexdigest()])
+
+        def _mac(key, msg):
+            return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+        k = _mac(("AWS4" + self.secret).encode(), fecha)
+        k = _mac(_mac(_mac(k, "auto"), "s3"), "aws4_request")
+        firma = hmac.new(k, a_firmar.encode(), hashlib.sha256).hexdigest()
+        return f"https://{self.host}{canonical_uri}?{query}&X-Amz-Signature={firma}"
+
     def _enviar(self, method, clave, body=None, content_type=None, extra=None, stream=False):
         extra = {k: v for k, v in (extra or {}).items() if v}
         payload = body if isinstance(body, (bytes, bytearray)) else b""

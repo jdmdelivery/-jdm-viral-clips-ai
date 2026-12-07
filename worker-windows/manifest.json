@@ -1,6 +1,7 @@
 {
   "files": {
     "actualizador.py": "020bce83d887c4005a86a094f4c84e30ad593ea2c0ab58b0fa4389efab77e4d4",
+    "almacen_local.py": "ebc5c43fae82f3d0145afafa19c50581e1c22ecf074fd8942093310501b8ead5",
     "analyzer.py": "5c7da3e19d4a40952fdf103414f2bf0d3fdaf0b964c2fc936f83575bc9f1d59d",
     "biblioteca_recursos.py": "1b2e25a140f5a558818a527d8d0c773cf0e74cabf2169da8b8e1874b53f0aa50",
     "buffer.py": "fb22bef60145e831dcbd73a91f3063c0b0a0b99c867e295b3374c7bf64383e7d",
@@ -21,12 +22,12 @@
     "resolver.py": "c82f43585cde09e075c758908a1fb0832b611ae13ae98ddd6a50cae50f3c1578",
     "sesion_youtube.py": "034850879bd102258b36eb2d979fdd6c45f58b29dd13ef3b97a79d1e73e6de0f",
     "subtitulos.py": "88ac6a5b8546bb4bfa2b7489b784dc695f0137d02833ff281086652f471f9d0c",
-    "sync.py": "982e679af8ea0c81031e627a8019ec261c5e93ace8a00c1c74b3273ebf78ac11",
+    "sync.py": "44fded5b842aaab482979036745fe07325119262579ef08501fbf2f21cfc0062",
     "titles.py": "dd7c4f1e8d25ce7bb81480212f0cd633a4ac3ef9a019fcda2178f49515b80b2d",
     "transcribe.py": "f2f43819d34833ec1a4f538a02944f5735b03c6a00828ee2d6228216d73167d0",
     "viral.py": "934b4f4e8fd48109eda30cb49ea775d9236603bcdca87aa5fbe5a2ff27be1340",
     "vision.py": "dec38012b720de88382bfe019d7483d8ab324a76d1c24daf3dd327f3b9a2ee46",
-    "worker.py": "150dcdc707eae54ed39a94bbb49ee821c10c8ff684aa5af0ab5c6aa40a189d9d"
+    "worker.py": "4a2c5406cc5c91fc80a01cd4adaf4f2d0ee5b56f290002b933ff40c5d4a02566"
   },
-  "version": "1.3.26"
+  "version": "1.3.27"
 }

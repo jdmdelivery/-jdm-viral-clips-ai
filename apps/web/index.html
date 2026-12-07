@@ -116,6 +116,18 @@
     <section data-sec="clips" class="oculto">
       <h3>Clips generados</h3>
       <p class="nota">Los clips del radar aparecen aquí. Se ven, se descargan y se eliminan en esta pantalla, sin abrir carpetas. SUBTÍTULOS ON muestra el video con texto; OFF reproduce el original. El MP4 original no se reemplaza.</p>
+      <div class="panel-almacen">
+        <h4>💾 Videos en tu PC</h4>
+        <p id="almacen-resumen" class="nota">Midiendo…</p>
+        <div class="biblioteca-filtros">
+          <input id="almacen-carpeta" placeholder="Carpeta de videos en tu PC (ej. D:\JDMViralClips)">
+          <button type="button" onclick="guardarCarpetaLocal()">Guardar carpeta</button>
+        </div>
+        <h4>📅 Publicaciones automáticas</h4>
+        <p id="turnos-resumen" class="nota">…</p>
+        <div id="turnos-tabla"></div>
+        <p id="almacen-msg" class="msg"></p>
+      </div>
       <div class="biblioteca-filtros">
         <select id="bib-sesion" onchange="cargarClips()"><option value="">Todas las sesiones</option></select>
         <input id="bib-fecha" type="date" onchange="cargarClips()">

@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 _tmp = tempfile.mkdtemp(prefix="jdm-test-")
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
+os.environ["JDM_PROGRAMADOR"] = "0"  # el hilo de turnos no corre en pruebas
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "apps" / "api"))
 sys.path.insert(0, str(ROOT / "worker-windows"))

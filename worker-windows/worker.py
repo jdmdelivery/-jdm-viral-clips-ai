@@ -5,7 +5,7 @@ Uso: python worker.py --config worker-config.json   (ver README.md)"""
 import argparse, json, os, subprocess, sys, threading, time
 from pathlib import Path
 
-VERSION = "1.3.26"
+VERSION = "1.3.27"
 sys.path.insert(0, str(Path(__file__).parent))
 from procesos import SIN_VENTANA
 import instancia
@@ -261,12 +261,19 @@ def procesar(job, cfg, api=None):
                 f"El archivo del clip no existe en esta PC: {ruta or '(sin ruta en el trabajo)'}")
         if api is None:
             raise RuntimeError("Sin cliente de API: no se puede subir el clip")
+        jpg = Path(ruta).with_suffix(".jpg")
+        directa = None
+        if hasattr(api, "subida_directa"):
+            directa = api.subida_directa(int(p["clip_id"]), ruta, str(jpg) if jpg.is_file() else None)
+        if directa is not None:
+            return {"subido": True, "clip_id": p["clip_id"], "destino": directa["modo"],
+                    "bytes": directa.get("bytes"), "archivo_local": ruta,
+                    "miniatura_subida": directa.get("miniatura", False)}
         r = api.subir_clip(int(p["clip_id"]), ruta)
         # La miniatura (el JPG hermano del MP4) sube con la copia: así los
         # clips que ya existían también ganan su miniatura en el panel al
         # pedir VER/DESCARGAR. Si falla, la copia del video ya quedó bien.
         miniatura = False
-        jpg = Path(ruta).with_suffix(".jpg")
         if jpg.is_file() and hasattr(api, "subir_miniatura"):
             try:
                 api.subir_miniatura(int(p["clip_id"]), str(jpg)); miniatura = True
@@ -509,6 +516,26 @@ def _hilo_latido(api, intervalo_s=10):
             except Exception: pass
         time.sleep(intervalo_s)
 
+def _hilo_almacen(api, cfg, config_path, intervalo_s=300):
+    """Cada 5 min informa al panel cuánto ocupan los videos en esta PC y,
+    si el dueño eligió otra carpeta en el panel, la aplica para los videos
+    NUEVOS (solo sin grabación en curso; nada se mueve ni se borra)."""
+    import almacen_local
+    while True:
+        try:
+            resp = api.reportar_almacen(VERSION, almacen_local.medir(cfg)) or {}
+            carpeta = resp.get("carpeta_local")
+            if carpeta and not grabaciones:
+                cambiado, motivo = almacen_local.aplicar_carpeta(cfg, config_path, carpeta)
+                if cambiado:
+                    print(f"Almacenamiento: {motivo}.")
+                    api.reportar_almacen(VERSION, almacen_local.medir(cfg))
+                elif motivo != "sin cambios":
+                    print(f"Almacenamiento: carpeta no aplicada ({motivo}).")
+        except Exception as e:
+            print(f"Almacenamiento: no se pudo medir/informar ({e}).")
+        time.sleep(intervalo_s)
+
 def _detener_todo():
     """Cierre limpio del motor: detiene radares y grabaciones en curso
     para que ningún FFmpeg quede huérfano al salir (antes, un Ctrl+C o el
@@ -570,6 +597,7 @@ def main():
     # ocupado minutos con un trabajo largo y el chip no debe pasar a
     # «desconectado» por eso (ver _hilo_latido).
     threading.Thread(target=_hilo_latido, args=(api,), daemon=True).start()
+    threading.Thread(target=_hilo_almacen, args=(api, cfg, args.config), daemon=True).start()
     # yt-dlp siempre al día (v1.3.13): el muro de YouTube se mueve y un
     # yt-dlp viejo lo convierte en «ERROR DE FUENTE» en todas las vías.
     if cfg.get("actualizar_ytdlp", True):

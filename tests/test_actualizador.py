@@ -139,7 +139,8 @@ def test_manifest_coincide_con_disco():
     for nombre, esperado in manifiesto["files"].items():
         ruta = CARPETA_TRABAJADOR / nombre
         assert ruta.is_file(), nombre
-        real = hashlib.sha256(ruta.read_bytes()).hexdigest()
+        # El motor descarga de GitHub (LF); en Windows la copia de trabajo puede tener CRLF.
+        real = hashlib.sha256(ruta.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         assert real == esperado, nombre
     for obligatorio in ("worker.py", "actualizador.py",
                         "requirements.txt", "install-worker.ps1",

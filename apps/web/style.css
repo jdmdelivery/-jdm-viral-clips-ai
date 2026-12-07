@@ -165,3 +165,5 @@ label{display:block;margin:8px 0}
 .ed-capas{display:grid;gap:8px;margin:10px 0}
 .ed-capa{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.03)}
 .ed-capa input[type=number]{width:88px}
+.panel-almacen{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 15px;margin:10px 0}
+.panel-almacen h4{margin:6px 0}

@@ -1,7 +1,7 @@
 """JDM VIRAL CLIPS AI — API FastAPI (Etapa 1).
 Sirve también el panel web estático. DATABASE_URL configurable (SQLite local / PostgreSQL en Render)."""
 import hashlib, hmac, ipaddress, json, os, secrets, socket, subprocess, sys, time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
@@ -802,8 +802,14 @@ def heartbeat(data: dict | None = Body(None), w=Depends(worker_auth), s=Depends(
         version = data.get("version")
         if version:
             row.version = str(version)
+        almacen = data.get("almacen_local")
+        if isinstance(almacen, dict):
+            campos = ("carpeta_clips", "carpeta_grabaciones", "bytes_clips", "bytes_grabaciones",
+                      "bytes_total", "videos", "libre_bytes", "medido_en")
+            _cfg_set(s, f"almacen_local_{w.id}", {k: almacen.get(k) for k in campos})
     s.commit()
-    return {"ok": True, "trabajos_pendientes": s.query(Job).filter_by(status="pendiente").count()}
+    return {"ok": True, "trabajos_pendientes": s.query(Job).filter_by(status="pendiente").count(),
+            "carpeta_local": _cfg_get(s, "carpeta_local", None)}
 @app.get("/workers")
 def workers(user=Depends(current_user), s=Depends(db)):
     return [ser(w, ["id", "name", "status", "last_seen", "version"]) for w in s.query(Worker).all()]
@@ -1902,6 +1908,282 @@ def solicitar_subida_clip(cid: int, user=Depends(current_user), s=Depends(db)):
             "nota": "Subida encolada: tu PC subirá la copia en cuanto procese el trabajo." if hay else
                     "Tu PC está apagada o sin motor: enciéndelo para subir el clip."}
 
+# ---------- Subida directa PC -> R2 (el video no pasa por este servidor) ----------
+def _claves_r2(s, c):
+    uid, sid = _ids_almacen(s, c)
+    return (almacen_r2.clave_copia(uid, sid, c.id, "original"),
+            f"usuarios/{uid}/sesiones/{sid}/clips/{c.id}/miniatura.jpg")
+def _sha_valido(valor):
+    v = str(valor or "").lower()
+    return v if len(v) == 64 and all(ch in "0123456789abcdef" for ch in v) else ""
+@app.post("/clips/{cid}/subida-directa")
+def subida_directa(cid: int, data: dict | None = Body(None), w=Depends(worker_auth), s=Depends(db)):
+    """Entrega a la PC URLs firmadas para subir el clip DIRECTO a R2. Solo
+    para clips pedidos (ver _subida_autorizada). Evita duplicados: si ya
+    hay copia, o el mismo archivo (sha256) ya está en R2 por otro clip,
+    no se sube nada."""
+    c = s.get(Clip, cid)
+    if not c: raise HTTPException(404, "Clip no encontrado")
+    if not _subida_autorizada(s, c):
+        raise HTTPException(409, SUBIDA_NO_PEDIDA)
+    almacen = almacen_r2.desde_entorno()
+    if almacen is None:
+        return {"modo": "servidor"}
+    if int((data or {}).get("bytes") or 0) > CLIP_MAX_BYTES:
+        raise HTTPException(413, f"El clip supera el límite de copia ({CLIP_MAX_BYTES // (1024 * 1024)} MB)")
+    if _tiene_copia(c):
+        return {"modo": "ya_existe"}
+    sha = _sha_valido((data or {}).get("sha256"))
+    huellas = _cfg_get(s, "huellas_clips", {}) or {}
+    otro = s.get(Clip, int(huellas[sha])) if sha and sha in huellas else None
+    if otro and almacen_r2.es_uri(otro.archivo_servidor):
+        c.archivo_servidor = otro.archivo_servidor
+        c.miniatura_servidor = c.miniatura_servidor or otro.miniatura_servidor
+        s.commit()
+        audit(s, f"trabajador:{w.name}", "subida_directa_duplicada", f"clip {cid} = clip {otro.id}")
+        return {"modo": "ya_existe", "duplicado_de": otro.id}
+    clave, clave_mini = _claves_r2(s, c)
+    if almacen.existe(clave):
+        c.archivo_servidor = almacen.uri(clave); s.commit()
+        return {"modo": "ya_existe"}
+    return {"modo": "r2", "expira_s": 900,
+            "url_video": almacen.url_firmada("PUT", clave),
+            "url_miniatura": almacen.url_firmada("PUT", clave_mini)}
+@app.post("/clips/{cid}/subida-directa/confirmar")
+def confirmar_subida_directa(cid: int, data: dict | None = Body(None), w=Depends(worker_auth), s=Depends(db)):
+    """La PC avisa que terminó el PUT en R2: se comprueba que el objeto
+    existe de verdad antes de marcar la copia."""
+    c = s.get(Clip, cid)
+    if not c: raise HTTPException(404, "Clip no encontrado")
+    almacen = almacen_r2.desde_entorno()
+    if almacen is None: raise HTTPException(400, "R2 no está configurado en el servidor")
+    clave, clave_mini = _claves_r2(s, c)
+    if not almacen.existe(clave):
+        raise HTTPException(409, "R2 no tiene el archivo: la subida no terminó. No se marcó la copia.")
+    c.archivo_servidor = almacen.uri(clave)
+    if (data or {}).get("miniatura") and almacen.existe(clave_mini):
+        c.miniatura_servidor = almacen.uri(clave_mini)
+    sha = _sha_valido((data or {}).get("sha256"))
+    if sha:
+        huellas = _cfg_get(s, "huellas_clips", {}) or {}
+        huellas[sha] = cid
+        _cfg_set(s, "huellas_clips", huellas)
+    s.commit()
+    audit(s, f"trabajador:{w.name}", "subida_directa_r2", f"clip {cid}: {int((data or {}).get('bytes') or 0)} bytes")
+    return {"ok": True, "clip_id": cid, "destino": "r2"}
+
+# ---------- Almacenamiento local (los videos viven en la PC) ----------
+class CarpetaLocalIn(BaseModel): carpeta: str
+def _carpeta_valida(texto):
+    t = str(texto or "").strip()
+    if not t or len(t) > 240 or ".." in t.replace("\\", "/").split("/"):
+        return None
+    if not (len(t) >= 3 and t[1] == ":" and t[2] in "\\/" and t[0].isalpha()) and not t.startswith("/"):
+        return None
+    return t
+@app.get("/almacen-local")
+def ver_almacen_local(user=Depends(current_user), s=Depends(db)):
+    motores = []
+    for w in s.query(Worker).all():
+        datos = _cfg_get(s, f"almacen_local_{w.id}", None)
+        if not datos: continue
+        ls = w.last_seen
+        if ls and ls.tzinfo is None: ls = ls.replace(tzinfo=timezone.utc)
+        motores.append({"worker_id": w.id, "nombre": w.name, "version": w.version or "",
+                        "conectado": bool(ls and (now() - ls).total_seconds() <= 30), **datos})
+    return {"carpeta_solicitada": _cfg_get(s, "carpeta_local", None), "motores": motores}
+@app.put("/almacen-local")
+def cambiar_almacen_local(data: CarpetaLocalIn, user=Depends(current_user), s=Depends(db)):
+    carpeta = _carpeta_valida(data.carpeta)
+    if not carpeta:
+        raise HTTPException(400, "Escribe una ruta completa de tu PC, por ejemplo D:\\JDMViralClips")
+    _cfg_set(s, "carpeta_local", carpeta); s.commit()
+    audit(s, user.email, "carpeta_local", carpeta)
+    return {"ok": True, "carpeta_solicitada": carpeta,
+            "nota": "Tu PC usará esta carpeta para los videos nuevos (cuando no esté grabando). "
+                    "Los videos que ya tienes no se mueven ni se borran."}
+
+# ---------- Publicación automática por turnos (4 al día por defecto) ----------
+# Una hora antes de cada turno se elige el mejor clip todavía no usado. Solo
+# si de verdad se va a publicar (piloto activo y cuenta conectada) se pide a
+# la PC que lo suba directo a R2; a la hora del turno se publica. Render solo
+# guarda estados, horarios y metadatos.
+HORARIOS_DEFECTO = ["10:00", "14:00", "18:00", "21:00"]
+ANTICIPO_SELECCION_MIN = 60
+PLAZO_PUBLICACION_MIN = 180
+def _horarios_publicacion(s):
+    v = _cfg_get(s, "publicacion_horarios", None)
+    if isinstance(v, list):
+        validos = sorted({h for h in v if _parse_hhmm(h)})
+        if validos: return validos
+    return list(HORARIOS_DEFECTO)
+def _tz_publicacion(s):
+    try: return ZoneInfo(_autopilot_config(s)["timezone"])
+    except Exception: return timezone.utc
+def _plataformas_listas(s):
+    """Plataformas del piloto con cuenta conectada (sin cuentas no se sube nada)."""
+    cfg = _autopilot_config(s)
+    if not cfg["activo"]: return []
+    conectadas = {a.platform for a in s.query(SocialAccount).filter_by(status="conectado").all()}
+    return [p for p in cfg["plataformas"] if p in conectadas]
+def _elegir_mejor_clip(s, turnos):
+    usados = {t.get("clip_id") for t in turnos.values()}
+    eventos_usados = set()
+    for cid in usados:
+        c = s.get(Clip, cid) if cid else None
+        if c and c.event_id: eventos_usados.add(c.event_id)
+    publicados = {p.clip_id for p in s.query(Publication).filter_by(status="publicado").all()}
+    minimo = _autopilot_config(s)["min_score"]
+    desde = now() - timedelta(days=3)
+    candidatos = (s.query(Clip).filter(Clip.file_path.isnot(None))
+                  .filter(Clip.status.notin_(["descartado", "rechazado"]))
+                  .filter(Clip.score >= minimo)
+                  .order_by(Clip.score.desc(), Clip.id.desc()).limit(500).all())
+    for c in candidatos:
+        creado = c.created_at
+        if creado is not None and creado.tzinfo is None: creado = creado.replace(tzinfo=timezone.utc)
+        if creado is not None and creado < desde: continue
+        if c.id in usados or c.id in publicados: continue
+        if c.event_id and c.event_id in eventos_usados: continue
+        if (c.duration_s or 0) < 5: continue
+        return c
+    return None
+def _archivo_para_publicar(c):
+    """Ruta local legible del clip para la API de la red social, o (None, None).
+    Si la copia está en R2 se descarga a un temporal (el segundo valor es el
+    temporal a borrar después)."""
+    local = _archivo_clip(c)
+    if local: return str(local), None
+    if almacen_r2.es_uri(getattr(c, "archivo_servidor", None)):
+        almacen = almacen_r2.desde_entorno()
+        if almacen is None: return None, None
+        import tempfile
+        _, clave = almacen_r2.clave_de_uri(c.archivo_servidor)
+        resp = almacen.abrir(clave)
+        try:
+            if resp.status_code != 200: return None, None
+            tmp = tempfile.NamedTemporaryFile(prefix=f"pub_{c.id}_", suffix=".mp4", delete=False)
+            with tmp as out:
+                for bloque in resp.iter_content(1024 * 1024):
+                    if bloque: out.write(bloque)
+            return tmp.name, tmp.name
+        finally:
+            resp.close()
+    return None, None
+def _publicar_clip(s, c, plataforma, actor):
+    acc = s.query(SocialAccount).filter_by(platform=plataforma, status="conectado").first()
+    pub = Publication(clip_id=c.id, platform=plataforma, title=c.title or f"Clip #{c.id}",
+                      description="", status="programada", scheduled_at=now())
+    s.add(pub); s.commit()
+    token = social_lib.descifrar_token(acc.token_encrypted) if acc else None
+    adapter = social_lib.get_adapter(plataforma)
+    if not token or not adapter:
+        pub.error = "Cuenta sin token válido o plataforma sin adaptador."; s.commit()
+        return False
+    ruta, temporal = _archivo_para_publicar(c)
+    try:
+        res = adapter.publish(token, ruta, pub.title, pub.description) if ruta else \
+            {"ok": False, "motivo": "No hay archivo del clip para publicar."}
+    finally:
+        if temporal: Path(temporal).unlink(missing_ok=True)
+    if res.get("ok"):
+        pub.status = "publicado"; pub.external_id = res.get("external_id"); pub.error = None
+    else:
+        pub.error = res.get("motivo", "La plataforma no confirmó la publicación.")
+    s.commit()
+    audit(s, actor, "publicacion_turno", f"clip {c.id} en {plataforma}: {pub.status}")
+    return pub.status == "publicado"
+def programador_tick(s, ahora=None):
+    """Un paso del programador de turnos. Devuelve las acciones hechas
+    (para el log y las pruebas). Idempotente: se puede llamar cada minuto."""
+    tz = _tz_publicacion(s)
+    ahora = (ahora or now()).astimezone(tz)
+    turnos = _cfg_get(s, "publicacion_turnos", {}) or {}
+    acciones = []
+    for hhmm in _horarios_publicacion(s):
+        t = _parse_hhmm(hhmm)
+        hora = datetime.combine(ahora.date(), t, tzinfo=tz)
+        clave = f"{ahora.date().isoformat()} {hhmm}"
+        turno = turnos.get(clave)
+        if ahora >= hora + timedelta(minutes=PLAZO_PUBLICACION_MIN):
+            if turno and turno.get("estado") in ("seleccionado", "subiendo"):
+                turno["estado"] = "vencido"; acciones.append((clave, "vencido"))
+            continue
+        if ahora < hora - timedelta(minutes=ANTICIPO_SELECCION_MIN):
+            continue
+        plataformas = _plataformas_listas(s)
+        if turno is None:
+            if ahora > hora + timedelta(minutes=15):
+                continue  # turno ya pasado (p. ej. tras un reinicio): no se recupera tarde
+            c = _elegir_mejor_clip(s, turnos)
+            if c is None:
+                turnos[clave] = {"clip_id": None, "estado": "sin_clip"}
+                acciones.append((clave, "sin_clip")); continue
+            turno = turnos[clave] = {"clip_id": c.id, "estado": "seleccionado", "score": c.score}
+            acciones.append((clave, f"seleccionado {c.id}"))
+        if turno.get("estado") not in ("seleccionado", "subiendo"):
+            continue
+        c = s.get(Clip, turno["clip_id"])
+        if c is None:
+            turno["estado"] = "sin_clip"; continue
+        if not plataformas:
+            turno["estado"] = "sin_cuentas"; acciones.append((clave, "sin_cuentas")); continue
+        if not _tiene_copia(c) and not _archivo_clip(c):
+            if not _job_subir_clip_activo(s, c.id) and int(turno.get("pedidos", 0)) < 3:
+                s.add(Job(type="subir_clip", payload=json.dumps({"clip_id": c.id, "file_path": c.file_path})))
+                turno["pedidos"] = int(turno.get("pedidos", 0)) + 1
+                acciones.append((clave, f"subida pedida {c.id}"))
+            turno["estado"] = "subiendo"
+            continue
+        if ahora < hora:
+            continue
+        ok = [p for p in plataformas if _publicar_clip(s, c, p, "programador")]
+        turno["estado"] = "publicado" if ok else "error"
+        turno["plataformas"] = ok
+        acciones.append((clave, turno["estado"]))
+    limite = (ahora.date() - timedelta(days=7)).isoformat()
+    turnos = {k: v for k, v in turnos.items() if k[:10] >= limite}
+    _cfg_set(s, "publicacion_turnos", turnos); s.commit()
+    return acciones
+class HorariosIn(BaseModel): horarios: list[str]
+@app.get("/publicacion/turnos")
+def ver_turnos(user=Depends(current_user), s=Depends(db)):
+    turnos = _cfg_get(s, "publicacion_turnos", {}) or {}
+    filas = []
+    for clave in sorted(turnos, reverse=True)[:28]:
+        t = turnos[clave]; c = s.get(Clip, t.get("clip_id")) if t.get("clip_id") else None
+        filas.append({"turno": clave, "estado": t.get("estado"), "clip_id": t.get("clip_id"),
+                      "titulo": (c.title if c else None), "score": (c.score if c else None),
+                      "plataformas": t.get("plataformas", [])})
+    cfg = _autopilot_config(s)
+    return {"horarios": _horarios_publicacion(s), "timezone": cfg["timezone"],
+            "piloto_activo": cfg["activo"], "plataformas_listas": _plataformas_listas(s),
+            "min_score": cfg["min_score"], "turnos": filas}
+@app.put("/publicacion/horarios")
+def cambiar_horarios(data: HorariosIn, user=Depends(current_user), s=Depends(db)):
+    validos = sorted({h for h in data.horarios if _parse_hhmm(h)})
+    if not 1 <= len(validos) <= 8:
+        raise HTTPException(400, "Indica entre 1 y 8 horarios en formato HH:MM (ej. 10:00).")
+    _cfg_set(s, "publicacion_horarios", validos); s.commit()
+    audit(s, user.email, "horarios_publicacion", ",".join(validos))
+    return {"ok": True, "horarios": validos}
+def _bucle_programador():
+    while True:
+        time.sleep(60)
+        s = SessionLocal()
+        try:
+            for clave, accion in programador_tick(s):
+                print(f"Programador: turno {clave} -> {accion}")
+        except Exception as e:
+            print(f"Programador: error ({e}); se reintenta en 1 minuto.")
+        finally:
+            s.close()
+@app.on_event("startup")
+def _arrancar_programador():
+    if os.environ.get("JDM_PROGRAMADOR", "1") != "0":
+        import threading
+        threading.Thread(target=_bucle_programador, name="programador", daemon=True).start()
+
 # ---------- Editor (Etapa 3, lado API) ----------
 # La API NO edita video: valida y encola el trabajo; lo exporta el trabajador
 # (Windows/Linux) y el clip resultante entra por el complete existente (result.clips).
@@ -2312,8 +2594,12 @@ def publish_pub(pid: int, user=Depends(current_user), s=Depends(db)):
         return {"ok": False, "status": p.status, "motivo": motivo}
     clip = s.get(Clip, p.clip_id)
     adapter = social_lib.get_adapter(p.platform)
-    res = adapter.publish(token, clip.file_path if clip else None, p.title, p.description) if adapter \
-        else {"ok": False, "motivo": "Plataforma sin adaptador."}
+    ruta, temporal = _archivo_para_publicar(clip) if clip else (None, None)
+    try:
+        res = adapter.publish(token, ruta, p.title, p.description) if adapter \
+            else {"ok": False, "motivo": "Plataforma sin adaptador."}
+    finally:
+        if temporal: Path(temporal).unlink(missing_ok=True)
     if res.get("ok"):
         p.status = "publicado"; p.external_id = res.get("external_id"); p.error = None; s.commit()
         audit(s, user.email, "publicar_red_social", f"publicación {pid} en {p.platform}: external_id {p.external_id}")
