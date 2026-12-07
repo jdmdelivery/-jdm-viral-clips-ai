@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JDM VIRAL CLIPS AI</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v=local-1328">
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"></script>
 </head>
 <body>
@@ -33,6 +33,7 @@
     <button class="sec" onclick="salir()">Cerrar sesión</button>
   </aside>
   <main>
+    <div id="alerta-espacio" class="alerta-espacio oculto"></div>
     <section data-sec="inicio" class="oculto">
       <h3>Inicio</h3>
       <div class="cards" id="stats"></div>
@@ -123,6 +124,18 @@
           <input id="almacen-carpeta" placeholder="Carpeta de videos en tu PC (ej. D:\JDMViralClips)">
           <button type="button" onclick="guardarCarpetaLocal()">Guardar carpeta</button>
         </div>
+        <div class="biblioteca-filtros">
+          <label>Limpieza automática de clips no utilizados
+            <select id="limpieza-dias">
+              <option value="0">Desactivada</option>
+              <option value="7">Después de 7 días</option>
+              <option value="15">Después de 15 días</option>
+              <option value="30">Después de 30 días</option>
+            </select>
+          </label>
+          <button type="button" onclick="guardarLimpieza()">Guardar limpieza</button>
+        </div>
+        <p class="nota">Nunca se borran automáticamente clips aprobados, publicados o pendientes de publicación.</p>
         <h4>📅 Publicaciones automáticas</h4>
         <p id="turnos-resumen" class="nota">…</p>
         <div id="turnos-tabla"></div>
@@ -132,6 +145,7 @@
         <select id="bib-sesion" onchange="cargarClips()"><option value="">Todas las sesiones</option></select>
         <input id="bib-fecha" type="date" onchange="cargarClips()">
         <select id="bib-orden" onchange="cargarClips()"><option value="reciente">Más reciente</option><option value="antiguo">Más antiguo</option></select>
+        <button type="button" class="sec" onclick="eliminarRechazados()">🗑 Eliminar clips rechazados</button>
         <button type="button" class="rojo" onclick="pedirEliminarTodosClips()">🗑 Eliminar todos los clips</button>
       </div>
       <p id="clips-msg" class="msg"></p>
@@ -340,6 +354,6 @@
     <button type="button" class="rojo" onclick="confirmarLimpiarSesiones()">LIMPIAR</button>
   </div>
 </div>
-<script src="/static/app.js?v=editor-capas3"></script>
+<script src="/static/app.js?v=local-1328"></script>
 </body>
 </html>

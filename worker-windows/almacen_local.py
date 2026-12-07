@@ -84,6 +84,12 @@ def aplicar_carpeta(cfg, config_path, nueva):
         datos = json.loads(ruta_cfg.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as e:
         return False, f"no se pudo leer {ruta_cfg.name}: {e}"
+    anteriores = [c for c in (datos.get("carpetas_clips_anteriores") or []) if c]
+    previa = datos.get("carpeta_clips") or cfg.get("carpeta_clips")
+    if previa and previa != str(clips) and previa not in anteriores:
+        anteriores.append(previa)
+    datos["carpetas_clips_anteriores"] = anteriores
+    cfg["carpetas_clips_anteriores"] = anteriores
     datos["carpeta_clips"] = str(clips)
     datos["carpeta_grabaciones"] = str(grabaciones)
     temporal = ruta_cfg.with_suffix(".json.tmp")

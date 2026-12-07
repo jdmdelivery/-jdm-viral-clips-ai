@@ -167,3 +167,4 @@ label{display:block;margin:8px 0}
 .ed-capa input[type=number]{width:88px}
 .panel-almacen{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 15px;margin:10px 0}
 .panel-almacen h4{margin:6px 0}
+.alerta-espacio{background:#5a1020;border:1px solid #ff4d6d;color:#fff;border-radius:var(--radius);padding:10px 14px;margin:0 0 12px;font-weight:600}

@@ -5,7 +5,7 @@ Uso: python worker.py --config worker-config.json   (ver README.md)"""
 import argparse, json, os, subprocess, sys, threading, time
 from pathlib import Path
 
-VERSION = "1.3.27"
+VERSION = "1.3.28"
 sys.path.insert(0, str(Path(__file__).parent))
 from procesos import SIN_VENTANA
 import instancia
@@ -250,6 +250,14 @@ def procesar(job, cfg, api=None):
             raise RuntimeError("FFmpeg no pudo generar la miniatura")
         return {"thumb_path": thumb,
                 "nota": "Miniatura generada por el trabajador; la ruta queda en el resultado del trabajo."}
+    if tipo == "eliminar_archivos_locales":
+        # Borrado pedido desde el panel (clip eliminado, rechazados o limpieza
+        # automática activada por el dueño): solo dentro de las carpetas de
+        # clips y nunca grabaciones completas.
+        from servidor_local import borrar_archivos_de_clips
+        carpetas = [cfg.get("carpeta_clips"), *(cfg.get("carpetas_clips_anteriores") or [])]
+        borrados, omitidos = borrar_archivos_de_clips(p.get("rutas") or [], carpetas)
+        return {"borrados": len(borrados), "omitidos": omitidos[:50]}
     if tipo == "subir_clip":
         # Copia del clip al servidor para VER/DESCARGAR desde el panel: el
         # original queda en esta PC; se sube una copia en streaming. Si el
@@ -516,20 +524,27 @@ def _hilo_latido(api, intervalo_s=10):
             except Exception: pass
         time.sleep(intervalo_s)
 
-def _hilo_almacen(api, cfg, config_path, intervalo_s=300):
-    """Cada 5 min informa al panel cuánto ocupan los videos en esta PC y,
+def _hilo_almacen(api, cfg, config_path, servidor=None, intervalo_s=300):
+    """Cada 5 min informa al panel cuánto ocupan los videos en esta PC (y
+    dónde escucha el servidor local para VER/DESCARGAR sin subir nada) y,
     si el dueño eligió otra carpeta en el panel, la aplica para los videos
     NUEVOS (solo sin grabación en curso; nada se mueve ni se borra)."""
     import almacen_local
+    def informe():
+        datos = almacen_local.medir(cfg)
+        if servidor is not None and servidor.url_base():
+            datos["local_url"] = servidor.url_base()
+            datos["local_token"] = servidor.token
+        return datos
     while True:
         try:
-            resp = api.reportar_almacen(VERSION, almacen_local.medir(cfg)) or {}
+            resp = api.reportar_almacen(VERSION, informe()) or {}
             carpeta = resp.get("carpeta_local")
             if carpeta and not grabaciones:
                 cambiado, motivo = almacen_local.aplicar_carpeta(cfg, config_path, carpeta)
                 if cambiado:
                     print(f"Almacenamiento: {motivo}.")
-                    api.reportar_almacen(VERSION, almacen_local.medir(cfg))
+                    api.reportar_almacen(VERSION, informe())
                 elif motivo != "sin cambios":
                     print(f"Almacenamiento: carpeta no aplicada ({motivo}).")
         except Exception as e:
@@ -597,7 +612,21 @@ def main():
     # ocupado minutos con un trabajo largo y el chip no debe pasar a
     # «desconectado» por eso (ver _hilo_latido).
     threading.Thread(target=_hilo_latido, args=(api,), daemon=True).start()
-    threading.Thread(target=_hilo_almacen, args=(api, cfg, args.config), daemon=True).start()
+    servidor = None
+    try:
+        from servidor_local import ServidorLocal
+        from urllib.parse import urlparse as _urlparse
+        _u = _urlparse(cfg["api_url"])
+        servidor = ServidorLocal(cfg, VERSION, f"{_u.scheme}://{_u.netloc}")
+        if servidor.iniciar():
+            print(f"Servidor local: el panel de esta PC ve y descarga los clips desde {servidor.url_base()} (sin subirlos).")
+        else:
+            print("Servidor local: ningún puerto libre (8765-8769); VER/DESCARGAR usarán la copia remota.")
+            servidor = None
+    except Exception as e:
+        print(f"Servidor local: no arrancó ({e}).")
+        servidor = None
+    threading.Thread(target=_hilo_almacen, args=(api, cfg, args.config, servidor), daemon=True).start()
     # yt-dlp siempre al día (v1.3.13): el muro de YouTube se mueve y un
     # yt-dlp viejo lo convierte en «ERROR DE FUENTE» en todas las vías.
     if cfg.get("actualizar_ytdlp", True):

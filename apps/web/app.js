@@ -95,6 +95,8 @@ function mostrarApp(email) {
   $("login").classList.add("oculto"); $("app").classList.remove("oculto"); $("usr").textContent = email || "";
   $("menu").innerHTML = SECCIONES.map(([k, v]) => `<button data-sec="${k}" onclick="ir('${k}')">${v}</button>`).join("");
   ir("centro");
+  revisarEspacio();
+  if (!window.ivEspacio) window.ivEspacio = setInterval(revisarEspacio, 300000);
 }
 // Destino de navegación de cada tarjeta de estadísticas (Inicio y Estadísticas).
 // Solo secciones reales del panel (data-sec de index.html). Una etiqueta sin
@@ -129,7 +131,8 @@ function tamanoLegible(n) {
 }
 const ESTADOS_TURNO = {seleccionado: "Elegido", subiendo: "Subiendo desde tu PC", publicado: "✅ Publicado",
   error: "❌ No se publicó", sin_cuentas: "Elegido (sin cuentas conectadas: no se sube)",
-  sin_clip: "Sin clip que llegue al puntaje mínimo", vencido: "Vencido"};
+  sin_clip: "Sin clip que llegue al puntaje mínimo", vencido: "Vencido",
+  tope_diario: "No publicado: ya hay 4 publicaciones hoy"};
 async function cargarAlmacen() {
   const res = $("almacen-resumen"); if (!res) return;
   try {
@@ -138,9 +141,14 @@ async function cargarAlmacen() {
     res.textContent = m
       ? `${tamanoLegible(m.bytes_total)} en ${m.videos} videos (clips ${tamanoLegible(m.bytes_clips)}, grabaciones ${tamanoLegible(m.bytes_grabaciones)}) · libre en disco: ${tamanoLegible(m.libre_bytes)} · carpeta: ${m.carpeta_clips}`
       : "Tu PC todavía no ha informado el espacio (se mide cada 5 minutos con el motor encendido).";
+    pintarAlertaEspacio(m);
     const inp = $("almacen-carpeta");
     if (inp && !inp.value) inp.value = a.carpeta_solicitada || (m ? String(m.carpeta_clips || "").replace(/[\\/]clips$/, "") : "");
   } catch (e) { res.textContent = e.message; }
+  try {
+    const l = await api("GET", "/limpieza");
+    if ($("limpieza-dias")) $("limpieza-dias").value = l.activo ? String(l.dias) : "0";
+  } catch (e) {}
   try {
     const t = await api("GET", "/publicacion/turnos");
     $("turnos-resumen").textContent = `Horarios: ${t.horarios.join(", ")} (${t.timezone}) · puntaje mínimo ${t.min_score} · ` +
@@ -150,6 +158,30 @@ async function cargarAlmacen() {
       ["Clip", r => r.clip_id ? `#${r.clip_id} ${esc(r.titulo || "")}` : "—"], ["Puntaje", r => esc(r.score ?? "—")],
       ["Estado", r => esc(ESTADOS_TURNO[r.estado] || r.estado)]]);
   } catch (e) { $("turnos-resumen").textContent = e.message; }
+}
+const UMBRAL_ESPACIO_BYTES = 10 * 1024 ** 3;
+function pintarAlertaEspacio(m) {
+  const caja = $("alerta-espacio"); if (!caja) return;
+  const bajo = m && m.libre_bytes != null && m.libre_bytes < UMBRAL_ESPACIO_BYTES;
+  caja.classList.toggle("oculto", !bajo);
+  if (bajo) caja.textContent = `⚠ Quedan solo ${tamanoLegible(m.libre_bytes)} libres en el disco de los videos (${m.carpeta_clips}). ` +
+    "Elimina clips rechazados, activa la limpieza automática o cambia la carpeta en «Clips generados».";
+}
+async function revisarEspacio() {
+  try { const a = await api("GET", "/almacen-local"); pintarAlertaEspacio((a.motores || [])[0]); } catch (e) {}
+}
+async function eliminarRechazados() {
+  const n = clipsCache.filter(c => c.status === "descartado").length;
+  if (!confirm(`¿Eliminar los clips rechazados${n ? " (" + n + " visibles)" : ""} y sus archivos en tu PC? Los aprobados o pendientes de publicar no se tocan.`)) return;
+  try { const d = await api("POST", "/clips/eliminar-rechazados");
+    $("clips-msg").textContent = `Se eliminaron ${d.eliminados} clip(s) rechazados.`; await cargarClips(); }
+  catch (e) { $("clips-msg").textContent = e.message; }
+}
+async function guardarLimpieza() {
+  const dias = parseInt($("limpieza-dias").value, 10);
+  try { const r = await api("PUT", "/limpieza", {activo: dias > 0, dias: dias > 0 ? dias : 15});
+    $("almacen-msg").textContent = r.activo ? `Limpieza automática activada: clips no utilizados de más de ${r.dias} días.` : "Limpieza automática desactivada.";
+  } catch (e) { $("almacen-msg").textContent = e.message; }
 }
 async function guardarCarpetaLocal() {
   const carpeta = ($("almacen-carpeta").value || "").trim();
@@ -421,12 +453,13 @@ async function cargarClipsSesion(forzar = false) {
   const box = $("live-clips"); if (!box) return;
   const sid = sesionId();
   if (!sid) { firmaClipsSesion = ""; box.innerHTML = `<div class="fila-clips"><h4>🎬 Clips de esta sesión</h4><span class="nota">Selecciona una sesión para ver sus clips.</span></div>`; return; }
-  try { const cs = await api("GET", `/clips?session_id=${sid}`);
+  try { await detectarMotorLocal();
+    const cs = await api("GET", `/clips?session_id=${sid}`);
     // La caché global aprende estos clips: VER/DESCARGAR buscan ahí títulos
     // y subtítulos del clip aunque la biblioteca no se haya abierto.
     (cs || []).forEach(c => { const i = clipsCache.findIndex(x => x.id === c.id); if (i >= 0) clipsCache[i] = c; else clipsCache.push(c); });
     const visibles = (cs || []).filter(c => c.status !== "descartado");
-    const firma = sid + "|" + visibles.map(c => [c.id, c.status || "", c.tiene_miniatura ? 1 : 0, c.tiene_copia_servidor ? 1 : 0].join(":")).join(",");
+    const firma = sid + "|" + (motorLocal.ok ? "L" : "R") + "|" + visibles.map(c => [c.id, c.status || "", c.tiene_miniatura ? 1 : 0, c.tiene_copia_servidor ? 1 : 0].join(":")).join(",");
     if (!forzar && firma === firmaClipsSesion) return;
     firmaClipsSesion = firma;
     box.innerHTML = `<div class="fila-clips"><h4>🎬 Clips de esta sesión</h4><span class="nota">${visibles.length} clip(s) — aparecen solos cuando el radar detecta un momento, sin tocar nada.</span>` +
@@ -443,9 +476,7 @@ async function cargarClipsSesion(forzar = false) {
 // RECHAZAR (sale de esta vista; el archivo sigue en la PC).
 function tarjetaClipLive(c) {
   const dur = c.duration_s != null ? Math.round(c.duration_s) + " s" : "—";
-  const thumb = c.tiene_miniatura
-    ? `<div class="bib-thumb-wrap"><img src="/clips/${c.id}/miniatura" alt="" class="bib-thumb" loading="lazy"><span class="bib-dur">${dur}</span></div>`
-    : `<div class="bib-thumb-wrap"><div class="bib-thumb bib-sin">Sin miniatura</div><span class="bib-dur">${dur}</span></div>`;
+  const thumb = htmlMiniatura(c, dur);
   const aprobado = c.status === "aprobado";
   return `<article class="bib-card">
     ${thumb}
@@ -549,6 +580,42 @@ async function analizar(pid) {
 let clipsCache = [];
 let subidasEnCurso = {}; // clipId -> seguimiento del poll de «subir_clip»
 let subsOn = {};
+// Modo local: con el panel abierto en la PC del motor, VER, DESCARGAR y las
+// miniaturas salen del disco por el servidor del motor (127.0.0.1); nada se
+// sube a Render ni a R2. Desde otro equipo se usa la copia remota a pedido.
+let motorLocal = {url: "", token: "", ok: false, revisado: 0};
+async function detectarMotorLocal(forzar) {
+  if (!forzar && Date.now() - motorLocal.revisado < 60000) return motorLocal.ok;
+  motorLocal.revisado = Date.now();
+  try {
+    const a = await api("GET", "/almacen-local");
+    const m = (a.motores || []).find(x => x.local_url && x.local_token);
+    if (!m) { motorLocal.ok = false; return false; }
+    motorLocal.url = m.local_url; motorLocal.token = m.local_token;
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 1500);
+    const urlPing = m.local_url + "/ping?t=" + encodeURIComponent(m.local_token);
+    const r = await fetch(urlPing, {signal: ctl.signal});
+    clearTimeout(t);
+    motorLocal.ok = r.ok;
+  } catch (e) { motorLocal.ok = false; }
+  return motorLocal.ok;
+}
+function urlLocal(ruta, descargar) {
+  if (!motorLocal.ok || !ruta) return "";
+  return `${motorLocal.url}/archivo?t=${encodeURIComponent(motorLocal.token)}&ruta=${encodeURIComponent(ruta)}` + (descargar ? "&descargar=1" : "");
+}
+function rutaJpg(c) { return c.thumb_path || String(c.file_path || "").replace(/\.mp4$/i, ".jpg"); }
+function rutaSubtitulada(c) { return String(c.file_path || "").replace(/\.mp4$/i, ".subtitulado.mp4"); }
+function htmlMiniatura(c, dur) {
+  const src = urlLocal(rutaJpg(c)) || (c.tiene_miniatura ? `/clips/${c.id}/miniatura` : "");
+  if (!src) return `<div class="bib-thumb-wrap"><div class="bib-thumb bib-sin">Sin miniatura</div><span class="bib-dur">${dur}</span></div>`;
+  return `<div class="bib-thumb-wrap"><img src="${esc(src)}" alt="" class="bib-thumb" loading="lazy" onerror="this.outerHTML='<div class=&quot;bib-thumb bib-sin&quot;>Sin miniatura</div>'"><span class="bib-dur">${dur}</span></div>`;
+}
+function bajarDesdeLocal(ruta) {
+  const a = document.createElement("a");
+  a.href = urlLocal(ruta, true); a.rel = "noopener";
+  document.body.appendChild(a); a.click(); a.remove();
+}
 try { subsOn = JSON.parse(localStorage.getItem("jdm_subs_on") || "{}") || {}; } catch (e) { subsOn = {}; }
 function subsActivos(c) {
   if (!c) return false;
@@ -584,7 +651,9 @@ function notaSubtitulos(c) {
   if (c.tiene_subtitulado) return "Subtítulos listos. ON los muestra sobre el video; OFF reproduce el original.";
   return "Subtítulos en espera. El original sigue disponible.";
 }
-function descargarSubtitulado(id) {
+async function descargarSubtitulado(id) {
+  const c = clipsCache.find(x => x.id == id);
+  if (c && c.file_path && c.tiene_subtitulado && await detectarMotorLocal()) { bajarDesdeLocal(rutaSubtitulada(c)); return; }
   fetch(`/clips/${id}/subtitulado?descargar=1`, {headers: {"Authorization": "Bearer " + token}}).then(async r => {
     if (!r.ok) {
       const d = await r.json().catch(() => ({}));
@@ -613,18 +682,18 @@ async function guardarTextoSubtitulos(id) {
 // chocar entre secciones. VER y DESCARGAR usan la COPIA que el trabajador
 // sube al servidor; sin copia, piden la subida y esperan.
 function accionesClip(r, prefijo) {
-  const ver = r.tiene_copia_servidor
-    ? `<button onclick="verClip(${r.id}, '${prefijo}')">VER</button>`
-    : `<button onclick="pedirCopia(${r.id}, 'ver', '${prefijo}')">VER</button>`;
-  const bajar = r.tiene_copia_servidor
-    ? `<button onclick="descargarCopia(${r.id}, '${prefijo}')">DESCARGAR</button>`
-    : `<button onclick="pedirCopia(${r.id}, 'descargar', '${prefijo}')">DESCARGAR</button>`;
-  return ver + " " + bajar +
+  return `<button onclick="verClip(${r.id}, '${prefijo}')">VER</button> ` +
+    `<button onclick="descargarCopia(${r.id}, '${prefijo}')">DESCARGAR</button>` +
     `<span id="${prefijo}-estado-${r.id}" class="nota"></span><div id="${prefijo}-video-${r.id}"></div>`;
 }
-function verClip(id, prefijo) {
-  const c = clipsCache.find(x => x.id == id);
-  abrirReproductor(id, prefijo, subsActivos(c || {id: id}));
+async function verClip(id, prefijo) {
+  const c = clipsCache.find(x => x.id == id) || {id: id};
+  // En esta PC: del disco. Desde otro equipo: la copia remota, que solo se
+  // pide (y se sube) si todavía no existe.
+  if (!(await detectarMotorLocal() && c.file_path) && !c.tiene_copia_servidor) {
+    pedirCopia(id, "ver", prefijo || "clip"); return;
+  }
+  abrirReproductor(id, prefijo, subsActivos(c));
 }
 function nombreLocalClip(c) {
   const p = String((c && c.file_path) || "").replace(/\\/g, "/");
@@ -648,6 +717,11 @@ function guardarBlobDescarga(b, nombre) {
 }
 async function descargarCopia(id, prefijo) {
   const c = clipsCache.find(x => x.id == id);
+  if (c && c.file_path && await detectarMotorLocal()) {
+    bajarDesdeLocal(c.file_path);
+    avisarDescarga(id, prefijo, "Descargando desde tu PC (sin subirlo).");
+    return;
+  }
   avisarDescarga(id, prefijo, "Descargando…");
   try {
     const r = await fetch(`/clips/${id}/download`, {headers: {"Authorization": "Bearer " + token}});
@@ -770,6 +844,7 @@ async function cargarClips() {
     const sid = filtro && filtro.value ? filtro.value : "";
     const fecha = ($("bib-fecha") && $("bib-fecha").value) || "";
     const orden = ($("bib-orden") && $("bib-orden").value) || "reciente";
+    await detectarMotorLocal();
     clipsCache = await api("GET", "/clips?limit=200" + (sid ? `&session_id=${sid}` : ""));
     let lista = clipsCache.slice();
     if (fecha) lista = lista.filter(c => String(c.created_at || "").slice(0, 10) === fecha);
@@ -784,7 +859,7 @@ function tarjetaClip(c) {
   const cuando = String(c.created_at || "").replace("T", " ").slice(0, 16);
   const sesion = c.session_id ? ("#" + c.session_id + " " + (c.sesion_titulo || "")) : "Sin sesión";
   const estado = c.archivo_existe || c.descargable ? (c.status || "listo") : "archivo no encontrado";
-  const thumb = c.tiene_miniatura ? `<div class="bib-thumb-wrap"><img src="/clips/${c.id}/miniatura" alt="" class="bib-thumb" loading="lazy"><span class="bib-dur">${c.duration_s ?? "—"} s</span></div>` : `<div class="bib-thumb bib-sin">Sin miniatura · ${c.duration_s ?? "—"} s</div>`;
+  const thumb = htmlMiniatura(c, `${c.duration_s ?? "—"} s`);
   return `<article class="bib-card">
     ${thumb}
     <div class="bib-cuerpo">
@@ -813,10 +888,12 @@ function abrirReproductor(id, prefijo, conSubtitulos) {
   if (!caja || !vid) return;
   const usar = !!conSubtitulos && c && c.tiene_subtitulado;
   if ($("reproductor-titulo")) $("reproductor-titulo").textContent = (c && c.title) || ("Clip #" + id);
-  if ($("reproductor-nota")) $("reproductor-nota").textContent = usar
-    ? "Reproduciendo con subtítulos. El original siempre queda en tu PC."
-    : "El original siempre queda en tu PC.";
-  vid.src = usar ? ("/clips/" + id + "/subtitulado") : ("/clips/" + id + "/media");
+  const local = c && c.file_path ? urlLocal(usar ? rutaSubtitulada(c) : c.file_path) : "";
+  if ($("reproductor-nota")) $("reproductor-nota").textContent = local
+    ? "Reproduciendo desde tu PC: no se sube nada."
+    : (usar ? "Reproduciendo con subtítulos. El original siempre queda en tu PC." : "El original siempre queda en tu PC.");
+  vid.onerror = local ? () => { if ($("reproductor-nota")) $("reproductor-nota").textContent = "Este archivo ya no está en esta PC."; } : null;
+  vid.src = local || (usar ? ("/clips/" + id + "/subtitulado") : ("/clips/" + id + "/media"));
   caja.classList.remove("oculto");
   vid.play().catch(() => {});
 }

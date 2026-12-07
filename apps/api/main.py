@@ -805,7 +805,7 @@ def heartbeat(data: dict | None = Body(None), w=Depends(worker_auth), s=Depends(
         almacen = data.get("almacen_local")
         if isinstance(almacen, dict):
             campos = ("carpeta_clips", "carpeta_grabaciones", "bytes_clips", "bytes_grabaciones",
-                      "bytes_total", "videos", "libre_bytes", "medido_en")
+                      "bytes_total", "videos", "libre_bytes", "medido_en", "local_url", "local_token")
             _cfg_set(s, f"almacen_local_{w.id}", {k: almacen.get(k) for k in campos})
     s.commit()
     return {"ok": True, "trabajos_pendientes": s.query(Job).filter_by(status="pendiente").count(),
@@ -1721,9 +1721,84 @@ def eliminar_clip(cid: int, user=Depends(current_user), s=Depends(db)):
     if not c: raise HTTPException(404, "Clip no encontrado")
     if not _clip_autorizado(s, c, user): raise HTTPException(403, "No puedes eliminar un clip de otra cuenta.")
     borrados = _borrar_archivos_de_clip(c)
+    _pedir_borrado_local(s, [c.file_path])
     s.delete(c); s.commit()
     audit(s, user.email, "eliminar_clip", f"clip {cid}: {', '.join(borrados) or 'sin archivo'}")
     return {"ok": True, "id": cid, "archivos": borrados}
+
+def _pedir_borrado_local(s, rutas):
+    """Encola el borrado de los archivos en la PC (Render no llega a ese
+    disco). El motor solo borra dentro de sus carpetas de clips."""
+    rutas = [r for r in rutas if r and not Path(r).is_file()]
+    if rutas:
+        s.add(Job(type="eliminar_archivos_locales", payload=json.dumps({"rutas": rutas})))
+def _clip_protegido(s, c):
+    """Aprobados, publicados o pendientes de publicación nunca se borran
+    automáticamente ni en «eliminar rechazados»."""
+    if c.status == "aprobado":
+        return True
+    pendientes = ("borrador", "programada", "aprobado", "requiere_conexion", "publicado")
+    if s.query(Publication).filter(Publication.clip_id == c.id, Publication.status.in_(pendientes)).first():
+        return True
+    turnos = _cfg_get(s, "publicacion_turnos", {}) or {}
+    return any(t.get("clip_id") == c.id and t.get("estado") in ("seleccionado", "subiendo", "publicado")
+               for t in turnos.values())
+def _eliminar_clips(s, clips):
+    rutas, n = [], 0
+    for c in clips:
+        _borrar_archivos_de_clip(c)
+        rutas.append(c.file_path); s.delete(c); n += 1
+    _pedir_borrado_local(s, rutas)
+    s.commit()
+    return n
+
+@app.post("/clips/eliminar-rechazados")
+def eliminar_rechazados(user=Depends(current_user), s=Depends(db)):
+    """Borra los clips rechazados (descartados) y sus archivos, en el
+    servidor y en la PC. Los aprobados o pendientes de publicar no se tocan."""
+    clips = [c for c in s.query(Clip).filter_by(status="descartado").all()
+             if _clip_autorizado(s, c, user) and not _clip_protegido(s, c)]
+    n = _eliminar_clips(s, clips)
+    audit(s, user.email, "eliminar_rechazados", f"{n} clips")
+    return {"ok": True, "eliminados": n}
+
+LIMPIEZA_DIAS = (7, 15, 30)
+class LimpiezaIn(BaseModel): activo: bool; dias: int = 15
+def _limpieza_config(s):
+    v = _cfg_get(s, "limpieza_auto", None) or {}
+    dias = v.get("dias") if v.get("dias") in LIMPIEZA_DIAS else 15
+    return {"activo": bool(v.get("activo", False)), "dias": dias,
+            "ultima": _cfg_get(s, "limpieza_ultima", None)}
+@app.get("/limpieza")
+def ver_limpieza(user=Depends(current_user), s=Depends(db)):
+    return _limpieza_config(s)
+@app.put("/limpieza")
+def cambiar_limpieza(data: LimpiezaIn, user=Depends(current_user), s=Depends(db)):
+    if data.dias not in LIMPIEZA_DIAS:
+        raise HTTPException(400, "Elige 7, 15 o 30 días.")
+    _cfg_set(s, "limpieza_auto", {"activo": bool(data.activo), "dias": data.dias}); s.commit()
+    audit(s, user.email, "limpieza_auto", f"activo={data.activo} dias={data.dias}")
+    return _limpieza_config(s)
+def limpieza_tick(s, ahora=None):
+    """Una vez al día, si el dueño la activó: borra clips no utilizados más
+    viejos que N días. Nunca aprobados, publicados ni pendientes."""
+    cfg = _limpieza_config(s)
+    ahora = ahora or now()
+    hoy = ahora.date().isoformat()
+    if not cfg["activo"] or (cfg["ultima"] or {}).get("fecha") == hoy:
+        return 0
+    limite = ahora - timedelta(days=cfg["dias"])
+    viejos = []
+    for c in s.query(Clip).all():
+        creado = c.created_at
+        if creado is None: continue
+        if creado.tzinfo is None: creado = creado.replace(tzinfo=timezone.utc)
+        if creado < limite and not _clip_protegido(s, c):
+            viejos.append(c)
+    n = _eliminar_clips(s, viejos)
+    _cfg_set(s, "limpieza_ultima", {"fecha": hoy, "eliminados": n}); s.commit()
+    audit(s, "sistema", "limpieza_auto", f"{n} clips de más de {cfg['dias']} días")
+    return n
 
 @app.delete("/clips")
 def eliminar_todos_los_clips(user=Depends(current_user), s=Depends(db)):
@@ -1736,6 +1811,7 @@ def eliminar_todos_los_clips(user=Depends(current_user), s=Depends(db)):
     for c in clips:
         n_archivos += len(_borrar_archivos_de_clip(c))
         s.delete(c)
+    _pedir_borrado_local(s, [c.file_path for c in clips])
     s.commit()
     audit(s, user.email, "eliminar_todos_clips", f"{len(clips)} clips, {n_archivos} archivos")
     return {"ok": True, "eliminados": len(clips), "archivos": n_archivos}
@@ -2009,13 +2085,14 @@ def cambiar_almacen_local(data: CarpetaLocalIn, user=Depends(current_user), s=De
 # la PC que lo suba directo a R2; a la hora del turno se publica. Render solo
 # guarda estados, horarios y metadatos.
 HORARIOS_DEFECTO = ["10:00", "14:00", "18:00", "21:00"]
+MAX_PUBLICACIONES_DIA = 4
 ANTICIPO_SELECCION_MIN = 60
 PLAZO_PUBLICACION_MIN = 180
 def _horarios_publicacion(s):
     v = _cfg_get(s, "publicacion_horarios", None)
     if isinstance(v, list):
         validos = sorted({h for h in v if _parse_hhmm(h)})
-        if validos: return validos
+        if validos: return validos[:MAX_PUBLICACIONES_DIA]
     return list(HORARIOS_DEFECTO)
 def _tz_publicacion(s):
     try: return ZoneInfo(_autopilot_config(s)["timezone"])
@@ -2137,6 +2214,9 @@ def programador_tick(s, ahora=None):
             continue
         if ahora < hora:
             continue
+        hoy = ahora.date().isoformat()
+        if sum(1 for k, v in turnos.items() if k.startswith(hoy) and v.get("estado") == "publicado") >= MAX_PUBLICACIONES_DIA:
+            turno["estado"] = "tope_diario"; acciones.append((clave, "tope_diario")); continue
         ok = [p for p in plataformas if _publicar_clip(s, c, p, "programador")]
         turno["estado"] = "publicado" if ok else "error"
         turno["plataformas"] = ok
@@ -2162,8 +2242,8 @@ def ver_turnos(user=Depends(current_user), s=Depends(db)):
 @app.put("/publicacion/horarios")
 def cambiar_horarios(data: HorariosIn, user=Depends(current_user), s=Depends(db)):
     validos = sorted({h for h in data.horarios if _parse_hhmm(h)})
-    if not 1 <= len(validos) <= 8:
-        raise HTTPException(400, "Indica entre 1 y 8 horarios en formato HH:MM (ej. 10:00).")
+    if not 1 <= len(validos) <= MAX_PUBLICACIONES_DIA or len(validos) != len(set(data.horarios)):
+        raise HTTPException(400, f"Indica entre 1 y {MAX_PUBLICACIONES_DIA} horarios en formato HH:MM (ej. 10:00).")
     _cfg_set(s, "publicacion_horarios", validos); s.commit()
     audit(s, user.email, "horarios_publicacion", ",".join(validos))
     return {"ok": True, "horarios": validos}
@@ -2174,6 +2254,8 @@ def _bucle_programador():
         try:
             for clave, accion in programador_tick(s):
                 print(f"Programador: turno {clave} -> {accion}")
+            n = limpieza_tick(s)
+            if n: print(f"Limpieza automática: {n} clips no utilizados eliminados.")
         except Exception as e:
             print(f"Programador: error ({e}); se reintenta en 1 minuto.")
         finally:
